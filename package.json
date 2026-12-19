@@ -1,0 +1,15 @@
+{
+  "name": "drum-chopper",
+  "productName": "Drum Chopper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Drum Chopper / Sample Extractor - estrai campioni da stem di batteria",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
