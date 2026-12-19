@@ -10,18 +10,30 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist "node_modules\@tauri-apps\cli" call npm install --no-fund --no-audit
 echo  Compilo Drum Chopper... (la prima volta qualche minuto, poi molto meno)
-call npx tauri build
+cargo build --release
 if errorlevel 1 (
   echo.
   echo  Qualcosa e' andato storto durante la compilazione.
   pause
   exit /b 1
 )
-copy /y "src-tauri\target\release\drum-chopper.exe" "Drum Chopper.exe" >nul
+copy /y "target\release\drum-chopper.exe" "Drum Chopper.exe" >nul
+
+rem --- installer (NSIS) con cargo-packager: la prima volta viene installato da solo ---
+where cargo-packager >nul 2>nul
+if errorlevel 1 (
+  echo  Installo cargo-packager, serve per creare l'installer ^(solo la prima volta^)...
+  cargo install cargo-packager --locked
+)
 if not exist dist mkdir dist
-copy /y "src-tauri\target\release\bundle\nsis\*.exe" dist\ >nul
+cargo packager --release --formats nsis
+if errorlevel 1 (
+  echo.
+  echo  "Drum Chopper.exe" e' pronto, ma non sono riuscito a creare l'installer.
+  if /i not "%~1"=="silent" pause
+  exit /b 0
+)
 echo.
 echo  Fatto!
 echo   - "Drum Chopper.exe"  qui nella cartella: si apre con doppio clic, non va installato

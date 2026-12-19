@@ -9,14 +9,28 @@ Per averlo sul desktop: clic destro su `Drum Chopper.exe` → *Mostra altre opzi
 
 Se `Drum Chopper.exe` non c'è, fai doppio clic su **`AVVIA.bat`**: lo compila (qualche minuto la prima volta) e poi lo apre.
 
-## Dopo aver modificato l'interfaccia, o per creare l'installer
+## Dopo aver modificato il programma, o per creare l'installer
 
 Fai doppio clic su **`CREA-INSTALLER.bat`**. Ricompila il programma con le modifiche:
 - aggiorna `Drum Chopper.exe` qui nella cartella;
-- mette nella cartella `dist` l'installer (`Drum Chopper_1.0.0_x64-setup.exe`) con collegamento sul desktop.
+- mette nella cartella `dist` l'installer (`Drum Chopper_2.0.0_x64-setup.exe`) con collegamento sul desktop.
 
-Per compilare servono **Rust** e **Visual Studio Build Tools (C++)** (su questo PC ci sono già) e **Node.js**.
+Per compilare servono solo **Rust** e **Visual Studio Build Tools (C++)** (su questo PC ci sono già): Node.js non serve più.
+La prima volta lo script installa da solo anche `cargo-packager`, lo strumento che crea l'installer.
 (Windows SmartScreen può avvisare "editore sconosciuto": clic su *Ulteriori informazioni → Esegui comunque*.)
+
+### Linux e macOS
+
+Serve **Rust** (https://rustup.rs). Su Linux servono anche le librerie di sviluppo ALSA
+(Debian/Ubuntu: `sudo apt install libasound2-dev pkg-config`). Poi, in questa cartella:
+
+```
+cargo build --release
+```
+
+Il programma è `target/release/drum-chopper`: un unico file, senza altre dipendenze.
+Su Linux con Wayland il trascinamento dei file nella finestra non è ancora supportato dalla libreria
+grafica (winit): usa l'icona cartella o Ctrl+O. Con X11, Windows e macOS il trascinamento funziona.
 
 ## Come si usa
 
@@ -43,7 +57,18 @@ Da fermo il programma non ridisegna nulla e spegne il motore audio, quindi non c
 
 ## File del progetto
 
-- `src-tauri/` — guscio desktop in **Rust (Tauri)**: finestra, cartelle, apertura file, salvataggio
-- `renderer/js/bridge.js` — collega l'interfaccia ai comandi Rust
-- `renderer/` — interfaccia: `index.html`, `style.css`, `js/` (manopole, DSP, motore audio, schermi, logica)
+Il programma è scritto interamente in **Rust**; l'interfaccia è disegnata con **egui** (nessun browser incorporato).
+
+- `src/main.rs` — avvio: finestra, icona, font
+- `src/app.rs` — logica dell'interfaccia: stato, mouse, tastiera, file, export
+- `src/ui/` — disegno: `layout.rs` (posizioni e ridimensionamento), `widgets.rs` (manopole, pulsanti, LED, moduli),
+  `screens.rs` (overview, waveform, spettro/EQ, meter), `paint.rs` (gradienti, ombre, testo)
+- `src/audio.rs` — motore audio in tempo reale (riproduzione, EQ, volume, fade) ed export
+- `src/dsp.rs` — transienti, filtri, spettro, WAV · `src/decode.rs` — lettura wav/mp3/flac/aiff/ogg/m4a
+- `src/files.rs`, `src/settings.rs` — cartelle, salvataggio, impostazioni
+- `fonts/` — font liberi (licenza SIL OFL 1.1): **D-DIN** al posto di Bahnschrift, **Inconsolata** al posto di Consolas
+- `assets/` — icone del programma
 - `esempi/test_drums.wav` — un loop di prova
+
+Le impostazioni sono salvate in `%APPDATA%\drum-chopper\settings.json` (Windows),
+`~/.config/drum-chopper/settings.json` (Linux), `~/Library/Application Support/drum-chopper/settings.json` (macOS).
