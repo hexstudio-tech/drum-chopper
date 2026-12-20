@@ -620,3 +620,80 @@ pub fn rect_fill(p: &Painter, rect: Rect, c: Color32) {
 pub fn px_rect(p: &Painter, x: f32, y: f32, w: f32, h: f32, c: Color32) {
     p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, c);
 }
+
+// ------------------------- cache di mesh pronte -------------------------
+// egui ridisegna tutto a ogni frame. Le parti che non cambiano (corpo delle
+// manopole, ombre, riflessi...) si disegnano una volta sola, si tessellano e
+// si conservano come mesh: nei frame successivi basta riaggiungerle.
+// Non usarla per il testo: l'atlante dei font puo' essere ricostruito.
+struct MeshCache {
+    map: std::collections::HashMap<u64, (Vec<Arc<Mesh>>, u64)>,
+    last_sweep: u64,
+}
+
+thread_local! {
+    static MESH_CACHE: std::cell::RefCell<MeshCache> =
+        std::cell::RefCell::new(MeshCache { map: Default::default(), last_sweep: 0 });
+}
+
+pub fn rect_key(r: Rect) -> [u32; 4] {
+    [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]
+}
+
+/// disegna con `draw` la prima volta, poi riusa la mesh tessellata con la stessa chiave
+pub fn cached(p: &Painter, key: impl std::hash::Hash, draw: impl FnOnce(&Painter)) {
+    use std::hash::{Hash, Hasher};
+    let ctx = p.ctx();
+    let ppp = p.pixels_per_point();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    ppp.to_bits().hash(&mut h);
+    rect_key(p.clip_rect()).hash(&mut h);
+    let k = h.finish();
+    let frame = ctx.cumulative_pass_nr();
+
+    let hit = MESH_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        // ogni tanto butta via quello che non si usa piu' (per esempio dopo un ridimensionamento)
+        if frame >= c.last_sweep + 60 {
+            c.last_sweep = frame;
+            c.map.retain(|_, e| e.1 + 120 >= frame);
+        }
+        c.map.get_mut(&k).map(|e| {
+            e.1 = frame;
+            e.0.clone()
+        })
+    });
+    let meshes = match hit {
+        Some(m) => m,
+        None => {
+            // disegna su un livello d'appoggio, raccoglie le forme e le toglie da li'
+            let layer = egui::LayerId::new(egui::Order::Background, egui::Id::unique("mesh-cache-tmp"));
+            let start = ctx.graphics(|g| g.get(layer).map(|l| l.all_entries().len()).unwrap_or(0));
+            draw(&Painter::new(ctx.clone(), layer, p.clip_rect()));
+            let shapes: Vec<egui::epaint::ClippedShape> = ctx.graphics_mut(|g| {
+                let list = g.entry(layer);
+                let out: Vec<_> = list.all_entries().skip(start).cloned().collect();
+                for i in start..start + out.len() {
+                    list.reset_shape(egui::layers::ShapeIdx(i));
+                }
+                out
+            });
+            let mut meshes: Vec<Mesh> = Vec::new();
+            for prim in ctx.tessellate(shapes, ppp) {
+                if let egui::epaint::Primitive::Mesh(m) = prim.primitive {
+                    match meshes.last_mut() {
+                        Some(last) if last.texture_id == m.texture_id => last.append(m),
+                        _ => meshes.push(m),
+                    }
+                }
+            }
+            let meshes: Vec<Arc<Mesh>> = meshes.into_iter().map(Arc::new).collect();
+            MESH_CACHE.with(|c| c.borrow_mut().map.insert(k, (meshes.clone(), frame)));
+            meshes
+        }
+    };
+    for m in meshes {
+        p.add(Shape::Mesh(m));
+    }
+}

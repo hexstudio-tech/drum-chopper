@@ -235,6 +235,11 @@ pub struct App {
     last_frame: Instant,
     ctx: egui::Context,
     shot: Option<Shot>,
+    /// DC_PROF=1: stampa ogni secondo fps e tempi del frame
+    prof: Option<(Instant, u32, f64, f64)>,
+    /// marcatori di sezione (nome, indice shape, istante) e totali (nome, ms ui, ms tess, vertici)
+    marks: Vec<(&'static str, usize, Instant)>,
+    sect: Vec<(&'static str, f64, f64, usize)>,
 }
 
 /// modalita' di verifica: DC_SHOT=file.png scatta uno screenshot della finestra ed esce
@@ -313,6 +318,9 @@ impl App {
             dialog_open: false,
             noise: noise_texture(&ctx),
             last_frame: now,
+            prof: std::env::var_os("DC_PROF").map(|_| (now, 0, 0.0, 0.0)),
+            marks: Vec::new(),
+            sect: Vec::new(),
             ctx,
             shot: std::env::var("DC_SHOT").ok().map(|path| Shot { path, frames: 0, done: Default::default(), requested: false }),
         };
@@ -1133,7 +1141,7 @@ fn wheel_delta(unit: MouseWheelUnit, d: egui::Vec2) -> (f32, f32) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
@@ -1261,8 +1269,42 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
+        if self.prof.is_some() && self.marks.len() > 1 {
+            let lid = painter.layer_id();
+            let all: Vec<egui::epaint::ClippedShape> = ctx.graphics(|g| g.get(lid).map(|l| l.all_entries().cloned().collect()).unwrap_or_default());
+            let ppp = ctx.pixels_per_point();
+            let marks = std::mem::take(&mut self.marks);
+            for w in marks.windows(2) {
+                let (a, b) = (w[0].1.min(all.len()), w[1].1.min(all.len()));
+                let t = Instant::now();
+                let prims = ctx.tessellate(all[a..b].to_vec(), ppp);
+                let tess = t.elapsed().as_secs_f64() * 1000.0;
+                let verts: usize = prims.iter().map(|c| match &c.primitive { egui::epaint::Primitive::Mesh(m) => m.vertices.len(), _ => 0 }).sum();
+                let uims = w[1].2.duration_since(w[0].2).as_secs_f64() * 1000.0;
+                match self.sect.iter_mut().find(|x| x.0 == w[1].0) {
+                    Some(x) => { x.1 += uims; x.2 += tess; x.3 += verts; }
+                    None => self.sect.push((w[1].0, uims, tess, verts)),
+                }
+            }
+        }
+        if let Some(pr) = &mut self.prof {
+            pr.1 += 1;
+            pr.2 += now.elapsed().as_secs_f64() * 1000.0;
+            pr.3 += frame.info().cpu_usage.unwrap_or(0.0) as f64 * 1000.0;
+            let el = pr.0.elapsed().as_secs_f64();
+            if el >= 1.0 {
+                let n = pr.1.max(1) as f64;
+                eprintln!("fps {:5.1}  ui {:6.2} ms  frame cpu {:6.2} ms  ppp {}", pr.1 as f64 / el, pr.2 / n, pr.3 / n, ctx.pixels_per_point());
+                for x in &self.sect {
+                    eprintln!("   {:10} ui {:5.2} ms  tess {:5.2} ms  vertici {:7}", x.0, x.1 / n, x.2 / n, x.3 / pr.1.max(1) as usize);
+                }
+                self.sect.clear();
+                *pr = (Instant::now(), 0, 0.0, 0.0);
+            }
+        }
+
         // ridisegno solo quando serve: da fermi la CPU resta a riposo
-        if self.playing || self.drag.is_some() || moving > 0.01 || self.meter_live {
+        if self.playing || self.drag.is_some() || moving > 0.01 || self.meter_live || self.prof.is_some() {
             ctx.request_repaint();
         } else if let Some(d) = wake.into_iter().min() {
             ctx.request_repaint_after(d + Duration::from_millis(1));
@@ -1275,6 +1317,12 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn mark(&mut self, p: &Painter, name: &'static str) {
+        if self.prof.is_some() {
+            let n = p.ctx().graphics(|g| g.get(p.layer_id()).map(|l| l.all_entries().len()).unwrap_or(0));
+            self.marks.push((name, n, Instant::now()));
+        }
+    }
     fn handle_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if let Some(f) = dropped.first() {
@@ -1625,7 +1673,9 @@ impl App {
         let hover = |r: Rect| pos.map(|q| r.contains(q)).unwrap_or(false);
         let noise_tex = self.noise.clone();
 
+        self.mark(p, "inizio");
         w::chassis(p, ui.ctx().content_rect(), &noise_tex);
+        self.mark(p, "chassis");
 
         // ------------------------- barra in alto -------------------------
         w::logo(p, l.logo);
@@ -1677,6 +1727,7 @@ impl App {
             w::lcd_text(p, pos2(l.ro_lcd[i].right() - 8.0, l.ro_lcd[i].center().y), Align2::RIGHT_CENTER, val, 13.0, col, 0.0);
         }
 
+        self.mark(p, "barra");
         // ------------------------- schermi -------------------------
         let hot = Hot {
             zoom_hover: self.zhover,
@@ -1701,6 +1752,7 @@ impl App {
         w::glass(p, l.ov);
         w::screen_tag(p, l.ov_bezel.left_top() + vec2(13.0, 10.0), Align2::LEFT_TOP, "OVERVIEW");
 
+        self.mark(p, "overview");
         w::bezel(p, l.zoom_bezel);
         screens::draw_zoom(p, l.zoom, &self.view(), &hot);
         w::glass(p, l.zoom);
@@ -1710,17 +1762,20 @@ impl App {
             w::mini_button(p, r, lab, hover(r), self.drag == Some(Drag::Button(*b)) && hover(r));
         }
 
+        self.mark(p, "zoom");
         w::bezel(p, l.eq_bezel);
         let spec = if self.file.is_some() { Some(&self.spec_disp[..]) } else { None };
         screens::draw_eq(p, l.eq, &self.view(), &hot, spec, band_resp, &self.freqs);
         w::glass(p, l.eq);
         w::screen_tag(p, l.eq_bezel.right_top() + vec2(-14.0, 10.0), Align2::RIGHT_TOP, "SPECTRUM / EQ");
 
+        self.mark(p, "eq");
         // ------------------------- pannello comandi -------------------------
         w::deck(p, l.deck, &noise_tex);
         for (i, s) in l.screws.iter().enumerate() {
             w::screw(p, *s, [-35.0, 20.0, 70.0, -35.0][i]);
         }
+        self.mark(p, "deck");
         let leds = [
             if self.playing { Led::On } else { Led::Off },
             if self.active_tr.is_empty() { Led::Off } else { Led::On },
@@ -1775,6 +1830,7 @@ impl App {
             }
         }
 
+        self.mark(p, "moduli");
         // export
         w::module_frame(p, l.export_mod);
         let exp_led = if self.export_led_until.is_some() { Led::On } else { Led::Off };
@@ -1799,6 +1855,7 @@ impl App {
         let st = ellipsize(p, &collapse_ws(&self.status), font(MONO, 11.0), 0.0, l.status.width() - 20.0);
         w::lcd_text(p, pos2(l.status.left() + 10.0, l.status.center().y), Align2::LEFT_CENTER, &st, 11.0, sc, 0.0);
 
+        self.mark(p, "export");
         // moduli EQ
         let titles = ["HIGH PASS", "BELL", "LOW PASS"];
         for i in 0..3 {
@@ -1810,6 +1867,7 @@ impl App {
             let b = BtnId::Band(i);
             w::band_button(p, l.band_btns[i], i, on, self.drag == Some(Drag::Button(b)) && hover(l.band_btns[i]));
         }
+        self.mark(p, "moduli eq");
         // manopole
         for k in KNOBS {
             let kb = l.knobs[k as usize];
@@ -1825,18 +1883,22 @@ impl App {
             w::knob_label(p, kb.label, d.label, val.as_deref());
         }
 
+        self.mark(p, "manopole");
         // meter
         w::meter_strip(p, l.meter_strip);
         w::clip_led(p, l.clip_led, self.clip);
         screens::draw_meter(p, l.meter, &self.meter);
         text(p, l.meter_label.center(), Align2::CENTER_CENTER, "OUT", lab_f, rgb(0x9a9eae), 1.2);
 
+        self.mark(p, "meter");
         // suggerimenti tasti
         self.draw_keys_hint(p, l.keys_hint);
 
+        self.mark(p, "tasti");
         // ------------------------- campi di testo -------------------------
         self.text_fields(ui, p, l);
 
+        self.mark(p, "testi");
         // ------------------------- tooltip -------------------------
         for (b, r) in self.btn_rects(l) {
             if let Some(t) = TOOLTIPS.iter().find(|x| x.0 == b).map(|x| x.1) {

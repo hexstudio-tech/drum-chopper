@@ -85,7 +85,8 @@ fn soften(v: &mut [f32]) {
     }
 }
 
-/// inviluppo min/max riempito con un gradiente verticale (chiaro al centro)
+/// inviluppo min/max riempito con un gradiente verticale (chiaro al centro).
+/// I bordi hanno una sfumatura di un pixel fisico (antialiasing), come il fill del canvas.
 fn env_fill(p: &Painter, xs: &[f32], tp: &[f32], bt: &[f32], mid: f32, amp: f32, edge: Color32, center: Color32) {
     let n = xs.len();
     if n < 2 {
@@ -99,20 +100,48 @@ fn env_fill(p: &Painter, xs: &[f32], tp: &[f32], bt: &[f32], mid: f32, amp: f32,
             lerp_color(center, edge, (t - 0.5) * 2.0)
         }
     };
+    let half = 0.5 / p.pixels_per_point();
+    // normale verso l'esterno del bordo nel punto i (tangente per differenza centrale)
+    let normal = |ys: &[f32], i: usize, up: bool| {
+        let (a, b) = (i.saturating_sub(1), (i + 1).min(n - 1));
+        let d = vec2(xs[b] - xs[a], ys[b] - ys[a]).normalized();
+        if up {
+            vec2(d.y, -d.x)
+        } else {
+            vec2(-d.y, d.x)
+        }
+    };
     let mut m = Mesh::default();
+    m.reserve_vertices(n * 5);
+    m.reserve_triangles((n - 1) * 8);
     for i in 0..n {
-        let mm = mid.clamp(tp[i], bt[i]);
-        m.vertices.push(Vertex { pos: pos2(xs[i], tp[i]), uv: WHITE_UV, color: col(tp[i]) });
-        m.vertices.push(Vertex { pos: pos2(xs[i], mm), uv: WHITE_UV, color: col(mm) });
-        m.vertices.push(Vertex { pos: pos2(xs[i], bt[i]), uv: WHITE_UV, color: col(bt[i]) });
+        let (pt, pb) = (pos2(xs[i], tp[i]), pos2(xs[i], bt[i]));
+        let (nt, nb) = (normal(tp, i, true), normal(bt, i, false));
+        let (mut it, mut ib) = (pt - nt * half, pb - nb * half);
+        if it.y > ib.y {
+            // piu' sottile di un pixel: i bordi interni si incontrano a meta'
+            let y = (it.y + ib.y) / 2.0;
+            it.y = y;
+            ib.y = y;
+        }
+        let mm = pos2(xs[i], mid.clamp(it.y, ib.y));
+        for (q, c) in [
+            (pt + nt * half, Color32::TRANSPARENT),
+            (it, col(it.y)),
+            (mm, col(mm.y)),
+            (ib, col(ib.y)),
+            (pb + nb * half, Color32::TRANSPARENT),
+        ] {
+            m.vertices.push(Vertex { pos: q, uv: WHITE_UV, color: c });
+        }
     }
     for i in 0..(n - 1) as u32 {
-        let a = i * 3;
-        let b = a + 3;
-        m.add_triangle(a, b, a + 1);
-        m.add_triangle(b, b + 1, a + 1);
-        m.add_triangle(a + 1, b + 1, a + 2);
-        m.add_triangle(b + 1, b + 2, a + 2);
+        let a = i * 5;
+        let b = a + 5;
+        for k in 0..4 {
+            m.add_triangle(a + k, b + k, a + k + 1);
+            m.add_triangle(b + k, b + k + 1, a + k + 1);
+        }
     }
     p.add(Shape::mesh(m));
 }

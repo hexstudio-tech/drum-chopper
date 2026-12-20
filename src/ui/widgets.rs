@@ -377,53 +377,60 @@ pub fn knob(p: &Painter, r: Rect, t: f32, ticks: usize, bipolar: bool, has_steps
     let ks = r.width();
     let u = ks / 100.0;
     let c = r.center();
-    // tacche della scala
-    for i in 0..ticks {
-        let a = A0 + (A1 - A0) * (i as f32 / (ticks - 1) as f32);
-        let long = i == 0 || i == ticks - 1 || (!has_steps && i == 5);
-        let p0 = polar(c, 46.0 * u, a);
-        let p1 = polar(c, if long { 40.5 } else { 42.5 } * u, a);
-        round_polyline(p, &[p0, p1], 1.7 * u, rgba(32, 34, 46, 0.5));
-    }
-    // binario e arco del valore
+    let rk = rect_key(r);
     let ang = A0 + (A1 - A0) * t;
-    let mut track = Vec::new();
-    arc_deg(&mut track, c, 37.0 * u, A0, A1);
-    round_polyline(p, &track, 3.4 * u, rgba(22, 24, 32, 0.16));
+    // tacche della scala e binario (fissi)
+    cached(p, ("knob-scala", rk, ticks, has_steps), |p| {
+        for i in 0..ticks {
+            let a = A0 + (A1 - A0) * (i as f32 / (ticks - 1) as f32);
+            let long = i == 0 || i == ticks - 1 || (!has_steps && i == 5);
+            let p0 = polar(c, 46.0 * u, a);
+            let p1 = polar(c, if long { 40.5 } else { 42.5 } * u, a);
+            round_polyline(p, &[p0, p1], 1.7 * u, rgba(32, 34, 46, 0.5));
+        }
+        let mut track = Vec::new();
+        arc_deg(&mut track, c, 37.0 * u, A0, A1);
+        capped_polyline(p, &track, 3.4 * u, rgba(22, 24, 32, 0.16));
+    });
+    // arco del valore
     let from = if bipolar { 0.0 } else { A0 };
     let (a0, a1) = if from <= ang { (from, ang) } else { (ang, from) };
     if a1 - a0 > 0.01 {
         let mut v = Vec::new();
         arc_deg(&mut v, c, 37.0 * u, a0, a1);
         polyline(p, v.clone(), 3.4 * u + 2.0, rgba(255, 255, 255, 0.35));
-        round_polyline(p, &v, 3.4 * u, Color32::WHITE);
+        capped_polyline(p, &v, 3.4 * u, Color32::WHITE);
     }
     // cappuccio (inset 20%)
     let cap_r = ks * 0.3;
-    let cap = Rect::from_center_size(c, vec2(cap_r * 2.0, cap_r * 2.0));
-    shadow(p, cap, cap_r, vec2(0.0, 5.0), 8.0, 0.0, rgba(0, 0, 0, 0.42));
-    shadow(p, cap, cap_r, vec2(0.0, 2.0), 2.0, 0.0, rgba(0, 0, 0, 0.5));
-    p.circle_filled(c, cap_r + 1.0, rgba(0, 0, 0, 0.75));
+    let face_r = cap_r * 0.84;
+    cached(p, ("knob-ombra", rk), |p| {
+        let cap = Rect::from_center_size(c, vec2(cap_r * 2.0, cap_r * 2.0));
+        shadow(p, cap, cap_r, vec2(0.0, 5.0), 8.0, 0.0, rgba(0, 0, 0, 0.42));
+        shadow(p, cap, cap_r, vec2(0.0, 2.0), 2.0, 0.0, rgba(0, 0, 0, 0.5));
+        p.circle_filled(c, cap_r + 1.0, rgba(0, 0, 0, 0.75));
+    });
     // zigrinatura che ruota
     let rot = ang.to_radians();
     conic_segments(p, c, cap_r, 72, rot, rgb(0x1b1c21), rgb(0x2b2d33));
-    // luce del bordo (fissa)
-    fill_disk_fn(p, c, cap_r, |v| {
-        let y = (v.y + 1.0) / 2.0;
-        grad_at(&[(0.0, rgba(255, 255, 255, 0.16)), (0.45, rgba(255, 255, 255, 0.0)), (1.0, rgba(0, 0, 0, 0.35))], y)
+    cached(p, ("knob-faccia", rk), |p| {
+        // luce del bordo (fissa)
+        fill_disk_fn(p, c, cap_r, |v| {
+            let y = (v.y + 1.0) / 2.0;
+            grad_at(&[(0.0, rgba(255, 255, 255, 0.16)), (0.45, rgba(255, 255, 255, 0.0)), (1.0, rgba(0, 0, 0, 0.35))], y)
+        });
+        // faccia (inset 8% del cappuccio)
+        p.circle_filled(c, face_r + 1.0, rgba(0, 0, 0, 0.6));
+        let far = (0.5f32 * 0.5 + 0.7 * 0.7).sqrt() * 2.0; // farthest-corner da (50%, 30%)
+        fill_disk_fn(p, c, face_r, |v| {
+            let d = (v - vec2(0.0, -0.4)).length() / far;
+            grad_at(&[(0.0, rgb(0x4a4c55)), (0.42, rgb(0x2a2c32)), (1.0, rgb(0x131417))], d)
+        });
+        // inset 0 1px 1px rgba(255,255,255,.28), inset 0 -2px 3px rgba(0,0,0,.65)
+        let face = Rect::from_center_size(c, vec2(face_r * 2.0, face_r * 2.0));
+        inset_band(p, face, face_r, 0.0, 1.0, rgba(255, 255, 255, 0.2));
+        inset_band(p, face, face_r, 0.0, -2.0, rgba(0, 0, 0, 0.4));
     });
-    // faccia (inset 8% del cappuccio)
-    let face_r = cap_r * 0.84;
-    p.circle_filled(c, face_r + 1.0, rgba(0, 0, 0, 0.6));
-    let far = (0.5f32 * 0.5 + 0.7 * 0.7).sqrt() * 2.0; // farthest-corner da (50%, 30%)
-    fill_disk_fn(p, c, face_r, |v| {
-        let d = (v - vec2(0.0, -0.4)).length() / far;
-        grad_at(&[(0.0, rgb(0x4a4c55)), (0.42, rgb(0x2a2c32)), (1.0, rgb(0x131417))], d)
-    });
-    // inset 0 1px 1px rgba(255,255,255,.28), inset 0 -2px 3px rgba(0,0,0,.65)
-    let face = Rect::from_center_size(c, vec2(face_r * 2.0, face_r * 2.0));
-    inset_band(p, face, face_r, 0.0, 1.0, rgba(255, 255, 255, 0.2));
-    inset_band(p, face, face_r, 0.0, -2.0, rgba(0, 0, 0, 0.4));
     // indicatore
     let a = (ang - 90.0).to_radians();
     let dir = vec2(a.cos(), a.sin());
@@ -432,15 +439,26 @@ pub fn knob(p: &Painter, r: Rect, t: f32, ticks: usize, bipolar: bool, has_steps
     polyline(p, vec![p_in, p_out], 3.0 + 3.0, rgba(255, 255, 255, 0.25));
     round_polyline(p, &[p_in + dir * 1.2, p_out - dir * 1.2], 3.0, Color32::WHITE);
     // riflesso (fisso)
-    fill_disk_fn(p, c, face_r, |v| {
-        let e = vec2(v.x / 0.7, (v.y - (-0.76)) / 0.45);
-        let a1 = (1.0 - e.length()).clamp(0.0, 1.0) * 0.26;
-        // conic-gradient(from 200deg ...): leggero riflesso laterale
-        let ang = (v.x.atan2(-v.y).to_degrees() + 360.0) % 360.0;
-        let rel = (ang - 200.0 + 360.0) % 360.0;
-        let a2 = if rel < 80.0 { (1.0 - (rel - 40.0).abs() / 40.0) * 0.07 } else { 0.0 };
-        rgba(255, 255, 255, (a1 + a2).min(1.0))
+    cached(p, ("knob-riflesso", rk), |p| {
+        fill_disk_fn(p, c, face_r, |v| {
+            let e = vec2(v.x / 0.7, (v.y - (-0.76)) / 0.45);
+            let a1 = (1.0 - e.length()).clamp(0.0, 1.0) * 0.26;
+            // conic-gradient(from 200deg ...): leggero riflesso laterale
+            let ang = (v.x.atan2(-v.y).to_degrees() + 360.0) % 360.0;
+            let rel = (ang - 200.0 + 360.0) % 360.0;
+            let a2 = if rel < 80.0 { (1.0 - (rel - 40.0).abs() / 40.0) * 0.07 } else { 0.0 };
+            rgba(255, 255, 255, (a1 + a2).min(1.0))
+        });
     });
+}
+
+/// spezzata con estremi arrotondati (per archi fitti: le giunzioni sono quasi diritte)
+fn capped_polyline(p: &Painter, pts: &[Pos2], w: f32, col: Color32) {
+    polyline(p, pts.to_vec(), w, col);
+    if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
+        p.circle_filled(*a, w / 2.0, col);
+        p.circle_filled(*b, w / 2.0, col);
+    }
 }
 
 fn arc_deg(out: &mut Vec<Pos2>, c: Pos2, r: f32, d0: f32, d1: f32) {
