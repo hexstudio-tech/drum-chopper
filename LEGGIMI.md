@@ -29,8 +29,9 @@ cargo build --release
 ```
 
 Il programma è `target/release/drum-chopper`: un unico file, senza altre dipendenze.
-Su Linux con Wayland il trascinamento dei file nella finestra non è ancora supportato dalla libreria
-grafica (winit): usa l'icona cartella o Ctrl+O. Con X11, Windows e macOS il trascinamento funziona.
+Su Linux, se è disponibile X11 (anche tramite XWayland, presente di serie su KDE e GNOME), il programma
+lo usa al posto di Wayland: così funziona il trascinamento dei file e l'animazione resta a 60 fps.
+Per forzare Wayland: `DC_WAYLAND=1 ./drum-chopper` (lì il trascinamento non funziona: usa l'icona cartella o Ctrl+O).
 
 ## Come si usa
 
