@@ -1,6 +1,6 @@
 // =====================================================================
 //  Disegno degli schermi: overview, waveform zoomata, spettro/EQ, meter
-//  (porting di renderer/js/views.js)
+//  (porting di views.js della vecchia versione web)
 // =====================================================================
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Shape};

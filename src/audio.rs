@@ -2,7 +2,7 @@
 //  Motore audio
 //  Player -> HP x N -> BELL -> LP x N -> VOLUME -> (ricampionamento) -> uscita
 //                                             \-> analizzatori (spettro, meter)
-//  Porting di renderer/js/engine.js (AudioWorklet + nodi Web Audio) su cpal.
+//  Porting di engine.js della vecchia versione web (AudioWorklet + nodi Web Audio) su cpal.
 // =====================================================================
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};

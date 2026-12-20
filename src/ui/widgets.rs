@@ -1,6 +1,6 @@
 // =====================================================================
 //  Estetica hardware (chassis antracite + deck lavanda): disegno dei
-//  singoli elementi, porting di renderer/style.css e knob.js
+//  singoli elementi, porting di style.css e knob.js della vecchia versione web
 // =====================================================================
 use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Vec2};
 

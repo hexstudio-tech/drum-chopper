@@ -1,5 +1,5 @@
 // =====================================================================
-//  Drum Chopper - logica dell'interfaccia (porting di renderer/js/app.js)
+//  Drum Chopper - logica dell'interfaccia (porting di app.js della vecchia versione web)
 // =====================================================================
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};

@@ -1,6 +1,6 @@
 // =====================================================================
 //  DSP: funzioni di calcolo (niente interfaccia qui)
-//  Porting di renderer/js/dsp.js + i filtri biquad con le stesse formule
+//  Porting di dsp.js della vecchia versione web + i filtri biquad con le stesse formule
 //  dei BiquadFilterNode di Chromium (cosi' l'EQ suona come prima).
 // =====================================================================
 use std::f64::consts::PI;
