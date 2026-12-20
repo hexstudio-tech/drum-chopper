@@ -1,6 +1,6 @@
 [package]
 name = "drum-chopper"
-version = "2.0.0"
+version = "0.1.0"
 description = "Drum Chopper / Sample Extractor"
 edition = "2021"
 
@@ -30,16 +30,22 @@ panic = "abort"
 [profile.dev.package."*"]
 opt-level = 2
 
-# Installer (cargo-packager): su Windows `cargo packager --release --formats nsis`
-# crea dist/Drum Chopper_<versione>_x64-setup.exe, con collegamento nel menu Start e sul desktop.
+# Pacchetti (cargo-packager): prima `cargo build --release`, poi per esempio su Windows
+# `cargo packager --release --formats nsis` crea dist/Drum Chopper_<versione>_x64-setup.exe,
+# con collegamento nel menu Start e sul desktop. La CI crea anche .deb e .dmg.
 [package.metadata.packager]
 product-name = "Drum Chopper"
 identifier = "local.drumchopper.app"
 description = "Drum Chopper / Sample Extractor"
-before-packaging-command = "cargo build --release"
 out-dir = "dist"
 icons = ["assets/icon.png", "assets/icon.ico", "assets/icon.icns"]
 binaries = [{ path = "drum-chopper", main = true }]
 
 [package.metadata.packager.nsis]
 installer-mode = "currentUser"
+
+[package.metadata.packager.deb]
+depends = ["libasound2"]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"

@@ -13,7 +13,7 @@ Se `Drum Chopper.exe` non c'è, fai doppio clic su **`AVVIA.bat`**: lo compila (
 
 Fai doppio clic su **`CREA-INSTALLER.bat`**. Ricompila il programma con le modifiche:
 - aggiorna `Drum Chopper.exe` qui nella cartella;
-- mette nella cartella `dist` l'installer (`Drum Chopper_2.0.0_x64-setup.exe`) con collegamento sul desktop.
+- mette nella cartella `dist` l'installer (`Drum Chopper_0.1.0_x64-setup.exe`) con collegamento sul desktop.
 
 Per compilare servono solo **Rust** e **Visual Studio Build Tools (C++)** (su questo PC ci sono già): non serve altro.
 La prima volta lo script installa da solo anche `cargo-packager`, lo strumento che crea l'installer.

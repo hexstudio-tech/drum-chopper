@@ -1,0 +1,157 @@
+name: Desktop
+
+# Compila Drum Chopper per Linux, Windows e macOS a ogni push e pull request
+# e ne prepara i pacchetti. Un tag "v*" (per esempio v0.1.0) pubblica anche
+# la release su GitHub con tutti i pacchetti allegati.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PACKAGER_VERSION: 0.11.8
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            slug: linux_x86_64
+          - name: Windows x64
+            os: windows-latest
+            slug: windows_x64
+          - name: macOS universale
+            os: macos-latest
+            slug: macos_universal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dipendenze Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Rust stabile
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compila
+        if: runner.os != 'macOS'
+        run: cargo build --release --locked
+
+      - name: Compila (binario universale Apple Silicon + Intel)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p target/release
+          lipo -create -output target/release/drum-chopper \
+            target/aarch64-apple-darwin/release/drum-chopper \
+            target/x86_64-apple-darwin/release/drum-chopper
+          lipo -info target/release/drum-chopper
+
+      - name: Installa cargo-packager
+        shell: bash
+        run: |
+          if [[ "$(cargo packager --version 2>/dev/null)" != *"$PACKAGER_VERSION"* ]]; then
+            cargo install cargo-packager --locked --version "$PACKAGER_VERSION"
+          fi
+
+      - name: Crea i pacchetti
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   formats=deb ;;
+            Windows) formats=nsis ;;
+            macOS)   formats=dmg ;;
+          esac
+          cargo packager --release --formats "$formats"
+
+      - name: Raccoglie i file da pubblicare
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          base="DrumChopper_${version}_${{ matrix.slug }}"
+          mkdir -p out pkg
+          case "$RUNNER_OS" in
+            Linux)
+              cp dist/*.deb out/
+              cp target/release/drum-chopper LEGGIMI.md pkg/
+              tar -czf "out/${base}.tar.gz" -C pkg .
+              ;;
+            Windows)
+              cp dist/*-setup.exe "out/${base}-setup.exe"
+              cp target/release/drum-chopper.exe "pkg/Drum Chopper.exe"
+              cp LEGGIMI.md pkg/
+              7z a -tzip "out/${base}.zip" ./pkg/*
+              ;;
+            macOS)
+              cp dist/*.dmg "out/${base}.dmg"
+              ;;
+          esac
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drum-chopper-${{ matrix.slug }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Release GitHub
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Pubblica la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l out
+          cat > notes.md <<'EOF'
+          ## Download
+
+          | Sistema | File |
+          | --- | --- |
+          | Windows | `…_windows_x64-setup.exe` (installer) oppure `…_windows_x64.zip` (eseguibile, senza installazione) |
+          | macOS 11 o successivo (Apple Silicon e Intel) | `…_macos_universal.dmg` |
+          | Linux x64 | `…_amd64.deb` (Debian, Ubuntu) oppure `…_linux_x86_64.tar.gz` (richiede ALSA) |
+
+          I pacchetti non sono firmati. Su Windows SmartScreen può avvisare "editore sconosciuto":
+          *Ulteriori informazioni → Esegui comunque*. Su macOS, al primo avvio: clic destro
+          sull'app → *Apri*, oppure *Impostazioni di Sistema → Privacy e sicurezza → Apri comunque*.
+          EOF
+          gh release create "$TAG" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Drum Chopper ${TAG#v}" \
+            --notes-file notes.md \
+            --generate-notes
