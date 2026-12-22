@@ -15,6 +15,7 @@ use crate::files::{self, DirStatus};
 use crate::settings::{self, Settings};
 use crate::ui::layout::{self, CellId, KnobId, Layout, KNOBS, MODULE_TITLES};
 use crate::ui::paint::*;
+use crate::ui::sprites::Sprites;
 use crate::ui::screens::{self, Hot, MeterLevels, OvCache, View, ZoomHit, NPTS};
 use crate::ui::widgets::{self as w, Icon, Led, BLUE_HI, INK};
 
@@ -231,7 +232,6 @@ pub struct App {
     tx: Sender<Async>,
     rx: Receiver<Async>,
     dialog_open: bool,
-    noise: egui::TextureHandle,
     last_frame: Instant,
     ctx: egui::Context,
     shot: Option<Shot>,
@@ -240,7 +240,13 @@ pub struct App {
     /// marcatori di sezione (nome, indice shape, istante) e totali (nome, ms ui, ms tess, vertici)
     marks: Vec<(&'static str, usize, Instant)>,
     sect: Vec<(&'static str, f64, f64, usize)>,
+    /// elementi fissi disegnati una volta in texture (vedi ui/sprites.rs)
+    sprites: Sprites,
 }
+
+/// spostamento verticale del testo nei campi PATH / EXPORT NAME: nel browser le maiuscole
+/// stavano circa un pixel sopra il centro del campo
+const TEXT_DY: f32 = -1.0;
 
 /// modalita' di verifica: DC_SHOT=file.png scatta uno screenshot della finestra ed esce
 struct Shot {
@@ -316,11 +322,11 @@ impl App {
             tx,
             rx,
             dialog_open: false,
-            noise: noise_texture(&ctx),
             last_frame: now,
             prof: std::env::var_os("DC_PROF").map(|_| (now, 0, 0.0, 0.0)),
             marks: Vec::new(),
             sect: Vec::new(),
+            sprites: Sprites::new(cc.wgpu_render_state.clone()),
             ctx,
             shot: std::env::var("DC_SHOT").ok().map(|path| Shot { path, frames: 0, done: Default::default(), requested: false }),
         };
@@ -947,6 +953,14 @@ impl App {
             self.end = lenf.min(self.start + (srf * 0.4).round());
         }
         self.sync_sel();
+        // DC_VIEW=inizio,fine (secondi): vista iniziale fissa (per le verifiche)
+        if let Some((a, b)) = std::env::var("DC_VIEW").ok().and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
+        }) {
+            self.view_start = (a * srf).clamp(0.0, lenf);
+            self.view_end = (b * srf).clamp(self.view_start + 16.0, lenf.max(self.view_start + 16.0));
+        }
         let dur = lenf / srf;
         let info = format!(
             "{}:{:02}  ·  {:.1} kHz  ·  {}  ·  {} COLPI",
@@ -1256,7 +1270,8 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if self.file.is_some() || std::env::var_os("DC_FILE").is_none() {
                 sh.frames += 1;
-                if sh.frames > 40 && !sh.requested {
+                let after: u32 = std::env::var("DC_SHOT_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+                if sh.frames > after && !sh.requested {
                     sh.requested = true;
                     let (path, done, c2) = (sh.path.clone(), sh.done.clone(), ctx.clone());
                     ctx.request_screenshot(move |img| {
@@ -1294,7 +1309,15 @@ impl eframe::App for App {
             let el = pr.0.elapsed().as_secs_f64();
             if el >= 1.0 {
                 let n = pr.1.max(1) as f64;
-                eprintln!("fps {:5.1}  ui {:6.2} ms  frame cpu {:6.2} ms  ppp {}", pr.1 as f64 / el, pr.2 / n, pr.3 / n, ctx.pixels_per_point());
+                eprintln!(
+                    "fps {:5.1}  ui {:6.2} ms  frame cpu {:6.2} ms  ppp {}  sprite {} (disegnati {})",
+                    pr.1 as f64 / el,
+                    pr.2 / n,
+                    pr.3 / n,
+                    ctx.pixels_per_point(),
+                    self.sprites.count(),
+                    self.sprites.renders
+                );
                 for x in &self.sect {
                     eprintln!("   {:10} ui {:5.2} ms  tess {:5.2} ms  vertici {:7}", x.0, x.1 / n, x.2 / n, x.3 / pr.1.max(1) as usize);
                 }
@@ -1668,26 +1691,60 @@ impl App {
         captured || self.drag == Some(Drag::Button(b)) || self.flashes.iter().any(|f| f.0 == b)
     }
 
+    /// disegna il frame. Gli elementi fissi sono sprite (ui/sprites.rs): disegnati una volta in una
+    /// texture e poi riusati; testi, schermi e meter si disegnano a ogni frame.
     fn draw(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Layout, band_resp: &[(Band, Vec<f64>)]) {
+        let mut sp = std::mem::take(&mut self.sprites);
+        self.mark(p, "inizio");
+        self.draw_scene(ui, &mut sp, p, l, band_resp);
+        // ------------------------- campi di testo -------------------------
+        self.text_fields(ui, &mut sp, p, l);
+        self.sprites = sp;
+
+        self.mark(p, "testi");
+        // ------------------------- tooltip -------------------------
+        for (b, r) in self.btn_rects(l) {
+            if let Some(t) = TOOLTIPS.iter().find(|x| x.0 == b).map(|x| x.1) {
+                ui.interact(r, ui.scope_id().with(("tip", format!("{b:?}"))), egui::Sense::hover()).on_hover_text(t);
+            }
+        }
+        ui.interact(l.clip_led, ui.scope_id().with("tip-clip"), egui::Sense::hover()).on_hover_text("Clip (clic per azzerare)");
+
+        // ------------------------- trascinamento file -------------------------
+        if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+            let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+            let full = ui.ctx().content_rect();
+            fg.rect_filled(full, 0.0, rgba(4, 7, 12, 0.78));
+            let f = font(UI_BOLD, 20.0);
+            let tw = text_width(&fg, "RILASCIA IL FILE AUDIO", f.clone(), 4.8);
+            let bx = Rect::from_center_size(full.center(), vec2(tw + 180.0, 20.0 + 92.0 + 4.0));
+            glow(&fg, bx, 18.0, 30.0, rgba(62, 160, 255, 0.35));
+            fill_rr(&fg, bx, 18.0, rgb(0x070b11));
+            inset_shadow(&fg, bx, 18.0, 0.0, 30.0, rgba(62, 160, 255, 0.15));
+            let pts = rr_path(bx, 18.0, 12);
+            let mut closed = pts.clone();
+            closed.push(pts[0]);
+            dashed_path(&fg, &closed, 2.0, w::BLUE, 7.0, 5.0);
+            text(&fg, bx.center(), Align2::CENTER_CENTER, "RILASCIA IL FILE AUDIO", f, BLUE_HI, 4.8);
+        }
+    }
+
+    fn draw_scene(&mut self, ui: &mut egui::Ui, sp: &mut Sprites, p: &Painter, l: &Layout, band_resp: &[(Band, Vec<f64>)]) {
         let pos = ui.ctx().input(|i| i.pointer.latest_pos());
         let hover = |r: Rect| pos.map(|q| r.contains(q)).unwrap_or(false);
-        let noise_tex = self.noise.clone();
 
-        self.mark(p, "inizio");
-        w::chassis(p, ui.ctx().content_rect(), &noise_tex);
+        w::chassis(p, ui.ctx().content_rect());
         self.mark(p, "chassis");
 
         // ------------------------- barra in alto -------------------------
-        w::logo(p, l.logo);
+        sp.fixed(p, "logo", l.logo, 6.0, w::logo);
         let bt = l.brand_text;
         text(p, bt, Align2::LEFT_TOP, "CHOP", font(UI_BOLD, 25.0), rgb(0xf2f3f7), 25.0 * 0.22);
         text(p, bt + vec2(0.0, 28.0), Align2::LEFT_TOP, "drum sample extractor", font(UI, 11.0), rgb(0x8d92a3), 11.0 * 0.06);
-
         let pr = self.pressed(BtnId::Open, l.btn_open, pos);
-        let br = w::hw_button(p, l.btn_open, 6.0, pr);
-        w::icon(p, br.center(), 18.0, Icon::Folder, w::icon_color(hover(l.btn_open), false), false);
-
-        w::lcd_box(p, l.file_lcd, 5.0, 0.07);
+        let br = s_hw(sp, p, l.btn_open, 6.0, pr);
+        s_icon(sp, p, br.center(), 18.0, Icon::Folder, w::icon_color(hover(l.btn_open), false), false);
+        s_lcd_box(sp, p, l.file_lcd, 5.0, 0.07);
         {
             let r = l.file_lcd;
             let (name, info) = match &self.file {
@@ -1722,7 +1779,7 @@ impl App {
         ];
         for (i, (lab, val)) in ros.iter().enumerate() {
             text(p, l.ro_label[i].left_center(), Align2::LEFT_CENTER, lab, font(UI, 9.0), rgb(0x7f8496), 9.0 * 0.18);
-            w::lcd_box(p, l.ro_lcd[i], 5.0, 0.07);
+            s_lcd_box(sp, p, l.ro_lcd[i], 5.0, 0.07);
             let col = if i == 3 { BLUE_HI } else { rgb(0xd5eaff) };
             w::lcd_text(p, pos2(l.ro_lcd[i].right() - 8.0, l.ro_lcd[i].center().y), Align2::RIGHT_CENTER, val, 13.0, col, 0.0);
         }
@@ -1743,37 +1800,38 @@ impl App {
                 _ => self.eq_hover,
             },
         };
-        w::bezel(p, l.ov_bezel);
-        {
-            let mut cache = std::mem::take(&mut self.ov_cache);
-            screens::draw_overview(p, l.ov, &self.view(), &hot, &mut cache);
-            self.ov_cache = cache;
-        }
-        w::glass(p, l.ov);
+        s_bezel(sp, p, l.ov_bezel);
+        let mut cache = std::mem::take(&mut self.ov_cache);
+        screens::draw_overview(p, l.ov, &self.view(), &hot, &mut cache);
+        self.ov_cache = cache;
+        s_glass(sp, p, l.ov);
         w::screen_tag(p, l.ov_bezel.left_top() + vec2(13.0, 10.0), Align2::LEFT_TOP, "OVERVIEW");
 
         self.mark(p, "overview");
-        w::bezel(p, l.zoom_bezel);
+        s_bezel(sp, p, l.zoom_bezel);
         screens::draw_zoom(p, l.zoom, &self.view(), &hot);
-        w::glass(p, l.zoom);
+        s_glass(sp, p, l.zoom);
         w::screen_tag(p, l.zoom_bezel.left_bottom() + vec2(13.0, -11.0), Align2::LEFT_BOTTOM, "SAMPLE");
         for (i, (b, lab)) in [(BtnId::ZoomSel, "SEL"), (BtnId::ZoomOut, "−"), (BtnId::ZoomIn, "+")].iter().enumerate() {
             let r = l.zoom_btns[i];
-            w::mini_button(p, r, lab, hover(r), self.drag == Some(Drag::Button(*b)) && hover(r));
+            let pressed = self.drag == Some(Drag::Button(*b)) && hover(r);
+            sp.fixed(p, ("mini", pressed), r, 1.0, |p, r| w::mini_button_body(p, r, pressed));
+            w::mini_button_label(p, r, lab, hover(r), pressed);
         }
 
         self.mark(p, "zoom");
-        w::bezel(p, l.eq_bezel);
+        s_bezel(sp, p, l.eq_bezel);
         let spec = if self.file.is_some() { Some(&self.spec_disp[..]) } else { None };
         screens::draw_eq(p, l.eq, &self.view(), &hot, spec, band_resp, &self.freqs);
-        w::glass(p, l.eq);
+        s_glass(sp, p, l.eq);
         w::screen_tag(p, l.eq_bezel.right_top() + vec2(-14.0, 10.0), Align2::RIGHT_TOP, "SPECTRUM / EQ");
 
         self.mark(p, "eq");
         // ------------------------- pannello comandi -------------------------
-        w::deck(p, l.deck, &noise_tex);
-        for (i, s) in l.screws.iter().enumerate() {
-            w::screw(p, *s, [-35.0, 20.0, 70.0, -35.0][i]);
+        sp.nine(p, "deck", l.deck, 44.0, [58.0; 4], w::deck);
+        // una sola vite, ruotata di un quarto di giro in ogni angolo (alto sx, alto dx, basso sx, basso dx)
+        for (s, q) in l.screws.iter().zip([0u8, 1, 3, 2]) {
+            sp.rotated(p, "screw", *s, 2.0, q, |p, r| w::screw(p, r, -35.0));
         }
         self.mark(p, "deck");
         let leds = [
@@ -1783,8 +1841,7 @@ impl App {
             Led::On,
         ];
         for i in 0..4 {
-            w::module_frame(p, l.modules[i]);
-            w::module_head(p, l.modules[i], MODULE_TITLES[i], leds[i], &noise_tex);
+            s_module(sp, p, l.modules[i], MODULE_TITLES[i], leds[i]);
         }
         // pulsanti dei moduli
         let cells = [
@@ -1803,20 +1860,20 @@ impl App {
             let cp = p.with_clip_rect(l.modules[mi]);
             let pressed = self.pressed(bid, c.btn, pos);
             let rad = if cid == CellId::AutoEnd { 5.0 } else { 7.0 };
-            let r = w::hw_button(&cp, c.btn, rad, pressed);
+            let r = s_hw(sp, &cp, c.btn, rad, pressed);
             let hv = hover(c.btn);
             match cid {
                 CellId::Play => {
                     let ic = if self.playing { Icon::Pause } else { Icon::Play };
-                    w::icon(&cp, r.center(), 22.0, ic, w::icon_color(hv, self.playing), self.playing);
+                    s_icon(sp, &cp, r.center(), 22.0, ic, w::icon_color(hv, self.playing), self.playing);
                 }
                 CellId::Loop => {
-                    w::btn_led(&cp, pos2(r.right() - 9.0, r.top() + 8.0), 6.0, self.cfg.looping);
-                    w::icon(&cp, r.center(), 22.0, Icon::Loop, w::icon_color(hv, self.cfg.looping), self.cfg.looping);
+                    s_btn_led(sp, &cp, pos2(r.right() - 9.0, r.top() + 8.0), 6.0, self.cfg.looping);
+                    s_icon(sp, &cp, r.center(), 22.0, Icon::Loop, w::icon_color(hv, self.cfg.looping), self.cfg.looping);
                 }
-                CellId::Prev => w::icon(&cp, r.center(), 22.0, Icon::Prev, w::icon_color(hv, false), false),
-                CellId::Next => w::icon(&cp, r.center(), 22.0, Icon::Next, w::icon_color(hv, false), false),
-                CellId::AutoEnd => w::btn_led(&cp, r.center(), 8.0, self.cfg.auto_end),
+                CellId::Prev => s_icon(sp, &cp, r.center(), 22.0, Icon::Prev, w::icon_color(hv, false), false),
+                CellId::Next => s_icon(sp, &cp, r.center(), 22.0, Icon::Next, w::icon_color(hv, false), false),
+                CellId::AutoEnd => s_btn_led(sp, &cp, r.center(), 8.0, self.cfg.auto_end),
             }
             let f = font(UI_BOLD, 10.0);
             if c.wrap {
@@ -1832,20 +1889,19 @@ impl App {
 
         self.mark(p, "moduli");
         // export
-        w::module_frame(p, l.export_mod);
-        let exp_led = if self.export_led_until.is_some() { Led::On } else { Led::Off };
-        w::module_head(p, l.export_mod, "EXPORT", exp_led, &noise_tex);
         let lab_f = font(UI_BOLD, 10.0);
+        let exp_led = if self.export_led_until.is_some() { Led::On } else { Led::Off };
+        s_module(sp, p, l.export_mod, "EXPORT", exp_led);
         text(p, l.path_label.left_center(), Align2::LEFT_CENTER, "PATH", lab_f.clone(), INK, 1.4);
         text(p, l.name_label.left_center(), Align2::LEFT_CENTER, "EXPORT NAME", lab_f.clone(), INK, 1.4);
         let pr = self.pressed(BtnId::Folder, l.btn_folder, pos);
-        let br = w::hw_button(p, l.btn_folder, 6.0, pr);
-        w::icon(p, br.center(), 18.0, Icon::Folder, w::icon_color(hover(l.btn_folder), false), false);
+        let br = s_hw(sp, p, l.btn_folder, 6.0, pr);
+        s_icon(sp, p, br.center(), 18.0, Icon::Folder, w::icon_color(hover(l.btn_folder), false), false);
         let pr = self.pressed(BtnId::Export, l.btn_export, pos);
-        let br = w::hw_button(p, l.btn_export, 7.0, pr);
+        let br = s_hw(sp, p, l.btn_export, 7.0, pr);
         text(p, br.center() + vec2(3.0, 0.0), Align2::CENTER_CENTER, "EXPORT", font(UI_BOLD, 16.0), w::icon_color(hover(l.btn_export), false), 16.0 * 0.26);
         // stato
-        w::lcd_box(p, l.status, 5.0, 0.07);
+        s_lcd_box(sp, p, l.status, 5.0, 0.07);
         let sc = match self.status_kind {
             Kind::Normal => rgb(0x8fa2bb),
             Kind::Ok => rgb(0x8ff0b6),
@@ -1854,30 +1910,46 @@ impl App {
         };
         let st = ellipsize(p, &collapse_ws(&self.status), font(MONO, 11.0), 0.0, l.status.width() - 20.0);
         w::lcd_text(p, pos2(l.status.left() + 10.0, l.status.center().y), Align2::LEFT_CENTER, &st, 11.0, sc, 0.0);
+        // campi di testo senza fuoco (testo, LED e fuoco in `text_fields`)
+        for f in [l.path_field, l.name_field] {
+            sp.nine(p, "lcd-input", f, 2.0, [16.0; 4], w::lcd_input);
+        }
+        text(p, pos2(l.name_field.right() - 10.0, l.name_field.center().y + TEXT_DY), Align2::RIGHT_CENTER, ".wav", font(MONO, 13.0), rgb(0x56657a), 0.0);
 
         self.mark(p, "export");
         // moduli EQ
         let titles = ["HIGH PASS", "BELL", "LOW PASS"];
         for i in 0..3 {
             let m = l.eq_mods[i];
-            w::module_frame(p, m);
             let on = self.cfg.eq.band_on(dsp::BANDS[i]);
-            w::module_head(p, m, titles[i], if on { Led::On } else { Led::Off }, &noise_tex);
+            s_module(sp, p, m, titles[i], if on { Led::On } else { Led::Off });
             w::eq_top(p, l.eq_tops[i]);
-            let b = BtnId::Band(i);
-            w::band_button(p, l.band_btns[i], i, on, self.drag == Some(Drag::Button(b)) && hover(l.band_btns[i]));
+            let pressed = self.drag == Some(Drag::Button(BtnId::Band(i))) && hover(l.band_btns[i]);
+            sp.fixed(p, ("band", i, on, pressed), l.band_btns[i], 20.0, |p, r| w::band_button(p, r, i, on, pressed));
         }
         self.mark(p, "moduli eq");
-        // manopole
+        // manopole: sfondo fisso (scala, ombra, anello) + cappuccio ridisegnato quando cambia il valore
         for k in KNOBS {
             let kb = l.knobs[k as usize];
             let d = kdef(k);
             let v = self.kval(k);
+            let t = to_norm(&d, v) as f32;
             let ticks = match d.scale {
                 Scale::Steps(s) => s.len(),
                 _ => 11,
             };
-            w::knob(p, kb.knob, to_norm(&d, v) as f32, ticks, d.bipolar, matches!(d.scale, Scale::Steps(_)));
+            let steps = matches!(d.scale, Scale::Steps(_));
+            let bip = d.bipolar;
+            sp.fixed(p, ("knob-sfondo", ticks, steps), kb.knob, 4.0, |p, r| {
+                for part in [w::KnobPart::Scale, w::KnobPart::Shadow] {
+                    w::knob_part(p, part, r, t, ticks, bip, steps);
+                }
+            });
+            sp.slot(p, ("knob-cappuccio", k as usize), (t.to_bits(), bip), kb.knob, 4.0, 0, |p, r| {
+                for part in [w::KnobPart::Arc, w::KnobPart::Knurl, w::KnobPart::Face, w::KnobPart::Pointer, w::KnobPart::Gloss] {
+                    w::knob_part(p, part, r, t, ticks, bip, steps);
+                }
+            });
             let active = self.drag == Some(Drag::Knob(k)) || (self.drag.is_none() && self.knob_hover == Some(k));
             let val = if active { Some(kfmt(k, v)) } else { None };
             w::knob_label(p, kb.label, d.label, val.as_deref());
@@ -1885,67 +1957,38 @@ impl App {
 
         self.mark(p, "manopole");
         // meter
-        w::meter_strip(p, l.meter_strip);
-        w::clip_led(p, l.clip_led, self.clip);
+        sp.fixed(p, "meter-strip", l.meter_strip, 2.0, w::meter_strip);
+        let clip = self.clip;
+        sp.fixed(p, ("clip", clip), l.clip_led, 18.0, |p, r| w::clip_led(p, r, clip));
         screens::draw_meter(p, l.meter, &self.meter);
         text(p, l.meter_label.center(), Align2::CENTER_CENTER, "OUT", lab_f, rgb(0x9a9eae), 1.2);
 
         self.mark(p, "meter");
         // suggerimenti tasti
         self.draw_keys_hint(p, l.keys_hint);
-
         self.mark(p, "tasti");
-        // ------------------------- campi di testo -------------------------
-        self.text_fields(ui, p, l);
-
-        self.mark(p, "testi");
-        // ------------------------- tooltip -------------------------
-        for (b, r) in self.btn_rects(l) {
-            if let Some(t) = TOOLTIPS.iter().find(|x| x.0 == b).map(|x| x.1) {
-                ui.interact(r, ui.scope_id().with(("tip", format!("{b:?}"))), egui::Sense::hover()).on_hover_text(t);
-            }
-        }
-        ui.interact(l.clip_led, ui.scope_id().with("tip-clip"), egui::Sense::hover()).on_hover_text("Clip (clic per azzerare)");
-
-        // ------------------------- trascinamento file -------------------------
-        if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
-            let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
-            let full = ui.ctx().content_rect();
-            fg.rect_filled(full, 0.0, rgba(4, 7, 12, 0.78));
-            let f = font(UI_BOLD, 20.0);
-            let tw = text_width(&fg, "RILASCIA IL FILE AUDIO", f.clone(), 4.8);
-            let bx = Rect::from_center_size(full.center(), vec2(tw + 180.0, 20.0 + 92.0 + 4.0));
-            glow(&fg, bx, 18.0, 30.0, rgba(62, 160, 255, 0.35));
-            fg.rect_filled(bx, 18.0, rgb(0x070b11));
-            inset_shadow(&fg, bx, 18.0, 0.0, 30.0, rgba(62, 160, 255, 0.15));
-            let pts = rr_path(bx, 18.0, 12);
-            let mut closed = pts.clone();
-            closed.push(pts[0]);
-            dashed_path(&fg, &closed, 2.0, w::BLUE, 7.0, 5.0);
-            text(&fg, bx.center(), Align2::CENTER_CENTER, "RILASCIA IL FILE AUDIO", f, BLUE_HI, 4.8);
-        }
     }
 
     fn draw_keys_hint(&self, p: &Painter, r: Rect) {
         let parts: [(&str, bool); 19] = [
-            ("SPAZIO", true),
-            (" play/pausa · ", false),
+            ("SPACE", true),
+            (" play/pause · ", false),
             ("← →", true),
-            (" transienti · ", false),
+            (" transients · ", false),
             ("L", true),
             (" loop · ", false),
             ("Z", true),
-            (" zoom selezione · ", false),
+            (" zoom to selection · ", false),
             ("+ −", true),
-            (" / rotella zoom · ", false),
-            ("Shift+rotella", true),
-            (" scorri · ", false),
+            (" / wheel zoom · ", false),
+            ("Shift+wheel", true),
+            (" scroll · ", false),
             ("HOME", true),
-            (" cursore a START · ", false),
+            (" cursor to START · ", false),
             ("Ctrl+E", true),
             (" export · ", false),
-            ("doppio clic", true),
-            (" su una manopola = reset", false),
+            ("double-click", true),
+            (" a knob = reset", false),
             ("", false),
         ];
         let mut job = egui::text::LayoutJob::default();
@@ -1969,19 +2012,21 @@ impl App {
         p.galley(pos, g, Color32::WHITE);
     }
 
-    fn text_fields(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Layout) {
+    fn text_fields(&mut self, ui: &mut egui::Ui, sp: &mut Sprites, p: &Painter, l: &Layout) {
         let path_id = egui::Id::unique("in-path");
         let name_id = egui::Id::unique("in-name");
         let focused = ui.ctx().memory(|m| m.focused());
-        // PATH
-        w::lcd_input(p, l.path_field, focused == Some(path_id));
+        // PATH (il campo senza fuoco e' gia' disegnato in `draw_scene`)
+        if focused == Some(path_id) {
+            sp.nine(p, "lcd-fuoco", l.path_field, 13.0, [20.0; 4], w::lcd_input_focus);
+        }
         let led_r = Rect::from_min_size(pos2(l.path_field.right() - 10.0 - 7.0, l.path_field.center().y - 3.5), vec2(7.0, 7.0));
         let st = match self.dir_status {
             DirStatus::Exists => Led::On,
             DirStatus::Missing => Led::Warn,
             DirStatus::Invalid => Led::Err,
         };
-        w::led(p, led_r, 2.0, st);
+        s_led(sp, p, led_r, st);
         let tip = match self.dir_status {
             DirStatus::Exists => "La cartella esiste",
             DirStatus::Missing => "La cartella non esiste: verrà creata al primo export",
@@ -1995,10 +2040,12 @@ impl App {
             self.dir_check_at = Some(Instant::now() + Duration::from_millis(250));
         }
         // EXPORT NAME
-        w::lcd_input(p, l.name_field, focused == Some(name_id));
         let f13 = font(MONO, 13.0);
         let ext_w = text_width(p, ".wav", f13.clone(), 0.0);
-        text(p, pos2(l.name_field.right() - 10.0, l.name_field.center().y), Align2::RIGHT_CENTER, ".wav", f13, rgb(0x56657a), 0.0);
+        if focused == Some(name_id) {
+            sp.nine(p, "lcd-fuoco", l.name_field, 13.0, [20.0; 4], w::lcd_input_focus);
+            text(p, pos2(l.name_field.right() - 10.0, l.name_field.center().y + TEXT_DY), Align2::RIGHT_CENTER, ".wav", f13, rgb(0x56657a), 0.0);
+        }
         let inner = Rect::from_min_max(pos2(l.name_field.left() + 10.0, l.name_field.top()), pos2(l.name_field.right() - 10.0 - ext_w - 8.0, l.name_field.bottom()));
         if self.text_edit(ui, inner, name_id, false) {
             self.save();
@@ -2009,7 +2056,12 @@ impl App {
     fn text_edit(&mut self, ui: &mut egui::Ui, rect: Rect, id: egui::Id, is_path: bool) -> bool {
         let mut enter = false;
         let mut changed = false;
+        // il testo e' centrato su tutta l'altezza del campo (come ".wav"), spostato di TEXT_DY
+        let rect = rect.translate(vec2(0.0, TEXT_DY));
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            // posto riservato sotto il testo per il bagliore (text-shadow: 0 0 6px rgba(120,190,255,.4))
+            let gp = ui.painter().with_clip_rect(rect);
+            let slot = gp.add(egui::Shape::Noop);
             let buf = if is_path { &mut self.cfg.dir } else { &mut self.cfg.name };
             let te = egui::TextEdit::singleline(buf)
                 .id(id)
@@ -2017,8 +2069,12 @@ impl App {
                 .font(font(MONO, 13.0))
                 .text_color(rgb(0xd9efff))
                 .margin(egui::Margin::ZERO)
+                .min_size(rect.size())
+                .align(Align2::LEFT_CENTER)
                 .desired_width(rect.width());
-            let r = ui.add(te);
+            let out = te.show(ui);
+            gp.set(slot, egui::Shape::Vec(text_glow_shapes(out.galley_pos, &out.galley, rgba(120, 190, 255, 0.4), 6.0)));
+            let r = out.response;
             changed = r.changed();
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 enter = true;
@@ -2029,4 +2085,51 @@ impl App {
         }
         changed
     }
+}
+
+// ------------------------- elementi disegnati come sprite -------------------------
+/// pulsante 3D; restituisce il rettangolo del tasto (spostato se premuto)
+fn s_hw(sp: &mut Sprites, p: &Painter, r: Rect, rad: f32, pressed: bool) -> Rect {
+    sp.fixed(p, ("hw", rad.to_bits(), pressed), r, 18.0, |p, r| {
+        w::hw_button(p, r, rad, pressed);
+    });
+    w::hw_button_rect(r, pressed)
+}
+
+fn s_icon(sp: &mut Sprites, p: &Painter, c: Pos2, size: f32, ic: Icon, col: Color32, glow: bool) {
+    let r = Rect::from_center_size(c, vec2(size, size));
+    sp.fixed(p, ("icona", ic, size.to_bits(), col, glow), r, 6.0, |p, r| w::icon(p, r.center(), size, ic, col, glow));
+}
+
+fn s_btn_led(sp: &mut Sprites, p: &Painter, c: Pos2, d: f32, on: bool) {
+    let r = Rect::from_center_size(c, vec2(d, d));
+    sp.fixed(p, ("btn-led", d.to_bits(), on), r, 16.0, |p, r| w::btn_led(p, r.center(), d, on));
+}
+
+fn s_led(sp: &mut Sprites, p: &Painter, r: Rect, st: Led) {
+    sp.fixed(p, ("led", st), r, 14.0, |p, r| w::led(p, r, 2.0, st));
+}
+
+fn s_lcd_box(sp: &mut Sprites, p: &Painter, r: Rect, rad: f32, hl: f32) {
+    sp.nine(p, ("lcd", rad.to_bits(), hl.to_bits()), r, 2.0, [rad + 9.0; 4], |p, r| w::lcd_box(p, r, rad, hl));
+}
+
+fn s_bezel(sp: &mut Sprites, p: &Painter, r: Rect) {
+    sp.nine(p, "cornice", r, 3.0, [18.0; 4], w::bezel);
+}
+
+/// vetro: riflesso diagonale disegnato direttamente (non si puo' allungare), ombre interne come sprite
+fn s_glass(sp: &mut Sprites, p: &Painter, r: Rect) {
+    w::glass_reflex(p, r);
+    sp.nine(p, "vetro", r, 1.0, [54.0; 4], w::glass);
+}
+
+/// modulo: corpo e testata (con il "grip", che sta nell'angolo in alto a destra) come sprite, poi titolo e LED
+fn s_module(sp: &mut Sprites, p: &Painter, r: Rect, title: &str, led: Led) {
+    sp.nine(p, "modulo", r, 20.0, [30.0, 30.0, 32.0, 30.0], |p, r| {
+        w::module_frame(p, r);
+        w::module_head(p, r);
+    });
+    w::module_title(p, r, title);
+    s_led(sp, p, w::module_led_rect(r), led);
 }

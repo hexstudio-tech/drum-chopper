@@ -146,29 +146,18 @@ fn env_fill(p: &Painter, xs: &[f32], tp: &[f32], bt: &[f32], mid: f32, amp: f32,
     p.add(Shape::mesh(m));
 }
 
-/// stessa forma, solo le parti fuori dalle linee di clip, in rosso
-fn env_clip(p: &Painter, xs: &[f32], tp: &[f32], bt: &[f32], lim_top: f32, lim_bot: f32, c: Color32) {
-    let n = xs.len();
-    let mut m = Mesh::default();
-    let quad = |x0: f32, x1: f32, a0: f32, b0: f32, a1: f32, b1: f32, m: &mut Mesh| {
-        if b0 <= a0 && b1 <= a1 {
-            return;
-        }
-        let base = m.vertices.len() as u32;
-        for q in [pos2(x0, a0), pos2(x0, b0.max(a0)), pos2(x1, a1), pos2(x1, b1.max(a1))] {
-            m.vertices.push(Vertex { pos: q, uv: WHITE_UV, color: c });
-        }
-        m.add_triangle(base, base + 2, base + 1);
-        m.add_triangle(base + 2, base + 3, base + 1);
-    };
-    for i in 0..n.saturating_sub(1) {
-        let j = i + 1;
-        // sopra la linea 0 dB superiore
-        quad(xs[i], xs[j], tp[i], bt[i].min(lim_top), tp[j], bt[j].min(lim_top), &mut m);
-        // sotto la linea inferiore
-        quad(xs[i], xs[j], tp[i].max(lim_bot), bt[i], tp[j].max(lim_bot), bt[j], &mut m);
+/// aree di ritaglio della forma d'onda zoomata: quella tra le linee 0 dB (bianca) e, se c'e' clipping,
+/// quelle oltre le linee (rosse). Il bordo e' netto, come il clip() del canvas; niente sconfina nel righello.
+fn clip_bands(p: &Painter, r: Rect, g: &ZoomGeom, clipped: bool) -> (Painter, Vec<Painter>) {
+    let x = r.x_range();
+    if !clipped {
+        return (p.with_clip_rect(Rect::from_x_y_ranges(x, g.top..=r.bottom())), Vec::new());
     }
-    p.add(Shape::mesh(m));
+    let (yt, yb) = ((g.mid - g.amp).round(), (g.mid + g.amp).round() + 1.0);
+    (
+        p.with_clip_rect(Rect::from_x_y_ranges(x, yt..=yb)),
+        vec![p.with_clip_rect(Rect::from_x_y_ranges(x, g.top..=yt)), p.with_clip_rect(Rect::from_x_y_ranges(x, yb..=r.bottom()))],
+    )
 }
 
 // ================================ OVERVIEW ================================
@@ -363,27 +352,45 @@ pub fn draw_zoom(p: &Painter, r: Rect, v: &View, hot: &Hot) {
                 clipped = true;
             }
             xs.push(xf(a + sd / 2.0));
-            tp.push(yf(hi as f64).max(g.top));
-            bt.push(yf(lo as f64).min(g.bot));
+            tp.push(yf(hi as f64));
+            bt.push(yf(lo as f64));
         }
         let m = xs.len();
         if m > 1 {
+            // prima si ammorbidisce, poi si limita all'area visibile: i picchi oltre il bordo restano
+            // sempre appoggiati al bordo, a qualunque zoom
             soften(&mut tp);
             soften(&mut bt);
             for i in 0..m {
+                tp[i] = tp[i].max(g.top).min(g.bot);
+                bt[i] = bt[i].max(g.top).min(g.bot);
                 if bt[i] - tp[i] < 0.9 {
                     let mm = (tp[i] + bt[i]) / 2.0;
                     tp[i] = mm - 0.45;
                     bt[i] = mm + 0.45;
                 }
             }
-            env_fill(p, &xs, &tp, &bt, g.mid, g.amp, rgb(0xd3d8e6), rgb(0xfbfcff));
-            let line = rgba(251, 252, 255, 0.55);
-            polyline(p, xs.iter().zip(&tp).map(|(x, y)| pos2(*x, *y)).collect(), 0.7, line);
-            polyline(p, xs.iter().zip(&bt).map(|(x, y)| pos2(*x, *y)).collect(), 0.7, line);
-            if clipped {
-                // parti oltre 0 dB in rosso
-                env_clip(p, &xs, &tp, &bt, g.mid - g.amp, g.mid + g.amp, RED);
+            // ogni passata e' limitata alla sua fascia [lo, hi] (+2 px, il resto lo taglia il clip):
+            // niente triangoli lunghi tutta l'altezza disegnati tre volte
+            let draw = |pp: &Painter, k: std::ops::Range<usize>, lo: f32, hi: f32, edge: Color32, center: Color32, line: Option<Color32>| {
+                let xs = &xs[k.clone()];
+                let tp: Vec<f32> = tp[k.clone()].iter().map(|y| y.max(lo - 2.0).min(hi + 2.0)).collect();
+                let bt: Vec<f32> = bt[k].iter().map(|y| y.max(lo - 2.0).min(hi + 2.0)).collect();
+                env_fill(pp, xs, &tp, &bt, g.mid, g.amp, edge, center);
+                let Some(line) = line else { return };
+                polyline(pp, xs.iter().zip(&tp).map(|(x, y)| pos2(*x, *y)).collect(), 0.7, line);
+                polyline(pp, xs.iter().zip(&bt).map(|(x, y)| pos2(*x, *y)).collect(), 0.7, line);
+            };
+            let (white, red) = clip_bands(p, r, &g, clipped);
+            let (yt, yb) = (g.mid - g.amp, g.mid + g.amp);
+            let (wlo, whi) = if clipped { (yt, yb) } else { (g.top, g.bot) };
+            draw(&white, 0..m, wlo, whi, rgb(0xd3d8e6), rgb(0xfbfcff), Some(rgba(251, 252, 255, 0.55)));
+            // parti oltre 0 dB in rosso: stessa forma, ritagliata fuori dalle linee di clip, solo
+            // riempita come nel canvas (i tratti di contorno, a zig-zag sui picchi fitti, costavano
+            // molto al driver). Una forma per fascia, limitata alla fascia: il resto lo taglia il clip.
+            if let [top, bottom] = &red[..] {
+                draw(top, 0..m, g.top, yt, RED, RED, None);
+                draw(bottom, 0..m, yb, g.bot, RED, RED, None);
             }
         }
     } else {
@@ -398,12 +405,15 @@ pub fn draw_zoom(p: &Painter, r: Rect, v: &View, hot: &Hot) {
             if (s * gain).abs() > 1.0 {
                 clipped = true;
             }
-            pts.push(pos2(xf(i as f64), yf(s).clamp(g.top, g.bot)));
+            pts.push(pos2(xf(i as f64), yf(s).max(g.top).min(g.bot)));
         }
-        super::widgets::round_polyline(p, &pts, 1.4, rgb(0xf4f6fb));
-        if spp < 0.12 {
-            for q in &pts {
-                px_rect(p, q.x - 1.5, q.y - 1.5, 3.0, 3.0, Color32::WHITE);
+        let (white, red) = clip_bands(p, r, &g, clipped);
+        for (pp, line, dot) in std::iter::once((&white, rgb(0xf4f6fb), Color32::WHITE)).chain(red.iter().map(|rp| (rp, RED, RED))) {
+            super::widgets::round_polyline(pp, &pts, 1.4, line);
+            if spp < 0.12 {
+                for q in &pts {
+                    px_rect(pp, q.x - 1.5, q.y - 1.5, 3.0, 3.0, dot);
+                }
             }
         }
     }
@@ -505,10 +515,14 @@ pub fn draw_zoom(p: &Painter, r: Rect, v: &View, hot: &Hot) {
     } else {
         // indicatore: il cursore e' fuori vista
         let c = rgba(255, 255, 255, 0.7);
+        let y = r.top() + RULER + 34.0;
+        let (aw, gap) = (4.0, 4.0);
         if cx < r.left() {
-            text(p, pos2(r.left() + 4.0, r.top() + RULER + 34.0), Align2::LEFT_BOTTOM, "◂ PLAY", mono, c, 0.0);
+            let tr = text(p, pos2(r.left() + 4.0 + aw + gap, y), Align2::LEFT_BOTTOM, "PLAY", mono, c, 0.0);
+            arrow(p, pos2(r.left() + 4.0, tr.center().y), aw, true, c);
         } else {
-            text(p, pos2(r.right() - 4.0, r.top() + RULER + 34.0), Align2::RIGHT_BOTTOM, "PLAY ▸", mono, c, 0.0);
+            let tr = text(p, pos2(r.right() - 4.0 - aw - gap, y), Align2::RIGHT_BOTTOM, "PLAY", mono, c, 0.0);
+            arrow(p, pos2(tr.right() + gap, tr.center().y), aw, false, c);
         }
     }
 }
@@ -551,14 +565,12 @@ fn draw_handle(p: &Painter, r: Rect, x_abs: f32, is_start: bool, hot: bool) {
         px_rect(p, r.left() + x.round() - off, top, ww, h - RULER, col);
     }
     // linguetta: START in alto, END in basso
+    // (le frecce sono triangoli disegnati: i caratteri ◀ ▶ nel font di riserva diventano emoji)
     let label = if is_start { "START" } else { "END" };
-    let txt = match anchored {
-        -1 => format!("◀ {label}"),
-        1 => format!("{label} ▶"),
-        _ => label.to_string(),
-    };
     let f = font(UI_BOLD, 9.0);
-    let tw = text_width(p, &txt, f.clone(), 0.0) + 10.0;
+    let (aw, gap) = (5.0, 4.0);
+    let lw = text_width(p, label, f.clone(), 0.0);
+    let tw = lw + 10.0 + if anchored != 0 { aw + gap } else { 0.0 };
     let th = 15.0;
     let ty = if is_start { top + 4.0 } else { r.bottom() - th - 10.0 };
     let mut tx = if is_start { x } else { x - tw };
@@ -571,7 +583,27 @@ fn draw_handle(p: &Painter, r: Rect, x_abs: f32, is_start: bool, hot: bool) {
     tx = tx.max(0.0).min(w - tw);
     let tr = Rect::from_min_size(pos2(r.left() + tx, ty), vec2(tw, th));
     fill_rr(p, tr, 3.0, col);
-    text(p, pos2(tr.left() + 5.0, tr.center().y + 0.5), Align2::LEFT_CENTER, &txt, f, rgb(0x0a0b0d), 0.0);
+    let ink = rgb(0x0a0b0d);
+    let cy = tr.center().y;
+    let lx = if anchored < 0 { tr.left() + 5.0 + aw + gap } else { tr.left() + 5.0 };
+    text(p, pos2(lx, cy + 0.5), Align2::LEFT_CENTER, label, f, ink, 0.0);
+    match anchored {
+        -1 => arrow(p, pos2(tr.left() + 5.0, cy), aw, true, ink),
+        1 => arrow(p, pos2(lx + lw + gap, cy), aw, false, ink),
+        _ => {}
+    }
+}
+
+/// triangolo pieno (freccia) largo w, con il lato sinistro in x0 e centrato verticalmente su y
+fn arrow(p: &Painter, at: Pos2, w: f32, left: bool, c: Color32) {
+    let h = w * 1.25;
+    let (x0, x1) = (at.x, at.x + w);
+    let pts = if left {
+        vec![pos2(x0, at.y), pos2(x1, at.y - h / 2.0), pos2(x1, at.y + h / 2.0)]
+    } else {
+        vec![pos2(x1, at.y), pos2(x0, at.y + h / 2.0), pos2(x0, at.y - h / 2.0)]
+    };
+    polygon(p, pts, c);
 }
 
 /// rettangoli delle linguette (per il mouse): come in hitZoom
@@ -582,7 +614,7 @@ pub fn zoom_hit(r: Rect, v: &View, x: f32, y: f32) -> ZoomHit {
     }
     let span = v.view_end - v.view_start;
     let zx = |s: f64| ((s - v.view_start) / span * w as f64) as f32;
-    let cl = |val: f32| val.clamp(1.0, w - 1.0);
+    let cl = |val: f32| val.max(1.0).min(w - 1.0);
     let sx = cl(zx(v.start));
     let ex = cl(zx(v.end));
     let tol = 7.0;
@@ -782,7 +814,7 @@ pub fn draw_eq(p: &Painter, r: Rect, v: &View, hot: &Hot, spec: Option<&[f32]>, 
                 wt += ww;
             }
             xs[i] = e.fx(freqs[i]);
-            ys[i] = e.sy(acc / wt).clamp(r.top(), r.top() + e.bottom);
+            ys[i] = e.sy(acc / wt).max(r.top()).min(r.top() + e.bottom);
         }
         let pts = smooth_points(&xs, &ys);
         // riempimento sotto la curva, gradiente verticale
@@ -839,10 +871,10 @@ pub fn draw_eq(p: &Painter, r: Rect, v: &View, hot: &Hot, spec: Option<&[f32]>, 
         }
         p.add(Shape::mesh(m));
         // bagliore (shadowBlur) + linea
-        let blur = if hotb { 14.0 } else { 8.0 };
-        polyline(p, pts.clone(), blur, blue_soft(0.07));
-        polyline(p, pts.clone(), blur * 0.55, blue_soft(0.14));
-        polyline(p, pts.clone(), if hotb { 3.0 } else { 2.3 }, BLUE);
+        // shadowBlur 8 (14 se attiva): sfocatura gaussiana con sigma = blur / 2
+        let (blur, lw) = if hotb { (14.0, 3.0) } else { (8.0, 2.3) };
+        curve_glow(p, &pts, lw, blur / 2.0, BLUE);
+        polyline(p, pts.clone(), lw, BLUE);
         // maniglia
         let (hx, hy) = match band {
             Band::Hp => (e.fx(v.eq.hp.freq), e.y(0.0)),
@@ -870,7 +902,7 @@ pub fn draw_eq(p: &Painter, r: Rect, v: &View, hot: &Hot, spec: Option<&[f32]>, 
                 Band::Hp => format!("{}  {} dB/oct", dsp::fmt_hz(v.eq.hp.freq), v.eq.hp.slope),
                 Band::Lp => format!("{}  {} dB/oct", dsp::fmt_hz(v.eq.lp.freq), v.eq.lp.slope),
             };
-            let cx = hx.clamp(r.left() + 70.0, r.right() - 70.0);
+            let cx = hx.max(r.left() + 70.0).min(r.right() - 70.0);
             text(p, pos2(cx, hy + 25.0), Align2::CENTER_BOTTOM, &info, mono.clone(), rgba(255, 255, 255, 0.85), 0.0);
         }
     }

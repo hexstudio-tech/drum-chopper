@@ -13,9 +13,11 @@ pub const AMBER: Color32 = rgb(0xffae3d);
 pub const RED: Color32 = rgb(0xff4d4d);
 
 // ------------------------------- chassis -------------------------------
-pub fn chassis(p: &Painter, rect: Rect, noise_tex: &egui::TextureHandle) {
-    fill_rr_vgrad(p, rect, 0.0, &[(0.0, rgb(0x222428)), (0.45, rgb(0x1b1c20)), (1.0, rgb(0x17181b))]);
-    noise(p, noise_tex, rect, 0.0, 0.07 * 0.35);
+// Le sfumature verticali e la grana del metallo del CSS originale erano impercettibili
+// (10-15 livelli su tutta l'altezza, grana al 2-5%): qui sono la loro tinta media.
+pub fn chassis(p: &Painter, rect: Rect) {
+    // linear-gradient(#222428, #1b1c20 45%, #17181b) + grana 7% x .35
+    p.rect_filled(rect, 0.0, rgb(0x1c1e21));
 }
 
 // ------------------------------- logo -------------------------------
@@ -57,14 +59,16 @@ pub fn lcd_text(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color
 pub fn bezel(p: &Painter, r: Rect) {
     fill_rr(p, r.translate(vec2(0.0, 1.0)), 9.0, rgba(255, 255, 255, 0.06));
     fill_rr(p, r.translate(vec2(0.0, -1.0)), 9.0, rgba(0, 0, 0, 0.6));
-    fill_rr_vgrad(p, r, 9.0, &[(0.0, rgb(0x0b0c0e)), (1.0, rgb(0x1d1f24))]);
+    fill_rr(p, r, 9.0, rgb(0x141619)); // linear-gradient(#0b0c0e, #1d1f24)
     inset_shadow(p, r, 9.0, 2.0, 3.0, rgba(0, 0, 0, 0.95));
     inset_band(p, r, 9.0, 0.0, -1.0, rgba(255, 255, 255, 0.07));
 }
 
-/// vetro sopra lo schermo: riflesso diagonale + ombre interne
-pub fn glass(p: &Painter, r: Rect) {
+/// vetro sopra lo schermo: riflesso diagonale (`glass_reflex`), poi ombre interne (`glass`)
+pub fn glass_reflex(p: &Painter, r: Rect) {
     fill_angle_grad(p, r, 168.0, &[(0.0, rgba(255, 255, 255, 0.075)), (0.26, rgba(255, 255, 255, 0.018)), (0.42, rgba(255, 255, 255, 0.0)), (1.0, rgba(255, 255, 255, 0.0))]);
+}
+pub fn glass(p: &Painter, r: Rect) {
     inset_shadow(p, r, 4.0, 3.0, 10.0, rgba(0, 0, 0, 0.85));
     inset_shadow(p, r, 4.0, 0.0, 30.0, rgba(0, 0, 0, 0.35));
     outline_inside(p, r, 4.0, 1.0, rgba(0, 0, 0, 0.9));
@@ -75,11 +79,10 @@ pub fn screen_tag(p: &Painter, pos: Pos2, align: Align2, s: &str) {
 }
 
 // ------------------------------- deck e viti -------------------------------
-pub fn deck(p: &Painter, r: Rect, noise_tex: &egui::TextureHandle) {
+pub fn deck(p: &Painter, r: Rect) {
     shadow(p, r, 14.0, vec2(0.0, 8.0), 22.0, 0.0, rgba(0, 0, 0, 0.55));
     outline(p, r, 14.0, 1.0, rgba(0, 0, 0, 0.55));
-    fill_rr_vgrad(p, r, 14.0, &[(0.0, rgb(0xb0b3c5)), (1.0, rgb(0x9a9db1))]);
-    noise(p, noise_tex, r, 14.0, 0.16 * 0.3);
+    fill_rr(p, r, 14.0, rgb(0xa4a7ba)); // linear-gradient(#b0b3c5, #9a9db1) + grana 16% x .3
     inset_band(p, r, 14.0, 0.0, 1.0, rgba(255, 255, 255, 0.6));
     inset_band(p, r, 14.0, 0.0, -2.0, rgba(0, 0, 0, 0.2));
 }
@@ -110,25 +113,32 @@ pub fn screw(p: &Painter, r: Rect, deg: f32) {
 pub fn module_frame(p: &Painter, r: Rect) {
     shadow(p, r, 10.0, vec2(0.0, 4.0), 10.0, 0.0, rgba(0, 0, 0, 0.2));
     shadow(p, r, 10.0, vec2(0.0, 1.0), 2.0, 0.0, rgba(0, 0, 0, 0.12));
-    fill_rr_vgrad(p, r, 10.0, &[(0.0, rgb(0xcbcdd9)), (1.0, rgb(0xb9bccb))]);
+    fill_rr(p, r, 10.0, rgb(0xc2c4d2)); // linear-gradient(#cbcdd9, #b9bccb)
 }
 
-/// intestazione nera del modulo con LED, titolo e "grip"
-pub fn module_head(p: &Painter, r: Rect, title: &str, led_state: Led, noise_tex: &egui::TextureHandle) {
+/// titolo nella testata di un modulo
+pub fn module_title(p: &Painter, r: Rect, title: &str) {
+    let led_r = module_led_rect(r);
+    text(p, pos2(led_r.right() + 8.0, r.top() + 12.0), Align2::LEFT_CENTER, title, font(UI_BOLD, 10.0), rgb(0xc8cbd7), 1.8);
+}
+
+/// LED della testata di un modulo
+pub fn module_led_rect(r: Rect) -> Rect {
+    Rect::from_min_size(pos2(r.left() + 10.0, r.top() + 12.0 - 3.5), vec2(7.0, 7.0))
+}
+
+/// testata di un modulo: fascia nera e "grip" (il titolo e' in `module_title`, il LED in `module_led`)
+pub fn module_head(p: &Painter, r: Rect) {
     let head = Rect::from_min_size(r.min, vec2(r.width(), 24.0));
-    p.add(egui::epaint::RectShape::filled(head, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, rgb(0x141518)));
-    noise(p, noise_tex, head, 0.0, 0.06 * 0.3);
+    p.add(egui::epaint::RectShape::filled(head, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, rgb(0x151619))); // #141518 + grana
     px_rect(p, head.left(), head.bottom() - 1.0, head.width(), 1.0, rgba(0, 0, 0, 0.6));
-    let led_r = Rect::from_min_size(pos2(head.left() + 10.0, head.center().y - 3.5), vec2(7.0, 7.0));
-    led(p, led_r, 2.0, led_state);
-    text(p, pos2(led_r.right() + 8.0, head.center().y), Align2::LEFT_CENTER, title, font(UI_BOLD, 10.0), rgb(0xc8cbd7), 1.8);
     let g = Rect::from_min_size(pos2(head.right() - 10.0 - 18.0, head.center().y - 2.5), vec2(18.0, 5.0));
     px_rect(p, g.left(), g.top(), 18.0, 1.0, rgb(0x3c3e47));
     px_rect(p, g.left(), g.bottom() - 1.0, 18.0, 1.0, rgb(0x3c3e47));
 }
 
 // ------------------------------- LED -------------------------------
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Led {
     Off,
     On,
@@ -141,23 +151,35 @@ pub fn led(p: &Painter, r: Rect, rad: f32, s: Led) {
         Led::Off => {
             fill_rr(p, r.translate(vec2(0.0, 1.0)), rad, rgba(255, 255, 255, 0.06));
             fill_rr(p, r, rad, rgb(0x2a2c33));
-            inset_band(p, r, rad, 0.0, 1.0, rgba(0, 0, 0, 0.6));
+            inset_shadow(p, r, rad, 1.0, 1.0, rgba(0, 0, 0, 0.85));
         }
         Led::On | Led::Warn | Led::Err => {
-            let (fill, g1, g2) = match s {
-                Led::On => (BLUE_HI, BLUE, rgba(62, 160, 255, 0.85)),
-                Led::Warn => (rgb(0xffc46b), AMBER, rgba(255, 174, 61, 0.7)),
-                _ => (rgb(0xff6b6b), RED, rgba(255, 77, 77, 0.7)),
+            // 0 0 3px <g1>, 0 0 8-9px <g2> (+ inset 0 0 2px #fff per il LED blu)
+            let (fill, g1, g2, b2) = match s {
+                Led::On => (BLUE_HI, BLUE, rgba(62, 160, 255, 0.85), 9.0),
+                Led::Warn => (rgb(0xffc46b), AMBER, rgba(255, 174, 61, 0.7), 8.0),
+                _ => (rgb(0xff6b6b), RED, rgba(255, 77, 77, 0.7), 8.0),
             };
-            glow(p, r.expand(2.0), rad + 2.0, 6.0, with_alpha(g2, 0.55));
-            glow(p, r.expand(0.5), rad, 2.0, g1);
+            glow(p, r, rad, b2, g2);
+            glow(p, r, rad, 3.0, g1);
             fill_rr(p, r, rad, fill);
-            fill_rr(p, r.shrink(r.width() * 0.3), rad, rgba(255, 255, 255, 0.6));
+            if s == Led::On {
+                inset_shadow(p, r, rad, 0.0, 2.0, Color32::WHITE);
+            }
         }
     }
 }
 
 // ------------------------------- pulsanti 3D -------------------------------
+/// rettangolo del tasto: spostato di 2px se premuto
+pub fn hw_button_rect(r: Rect, pressed: bool) -> Rect {
+    if pressed {
+        r.translate(vec2(0.0, 2.0))
+    } else {
+        r
+    }
+}
+
 /// pulsante .hw-btn; restituisce il rettangolo del tasto (spostato di 2px se premuto)
 pub fn hw_button(p: &Painter, r: Rect, rad: f32, pressed: bool) -> Rect {
     if pressed {
@@ -185,8 +207,8 @@ pub fn hw_button(p: &Painter, r: Rect, rad: f32, pressed: bool) -> Rect {
 pub fn btn_led(p: &Painter, c: Pos2, d: f32, on: bool) {
     let r = Rect::from_center_size(c, vec2(d, d));
     if on {
-        glow(p, r.expand(2.5), d, 5.0, rgba(62, 160, 255, 0.7));
-        glow(p, r, d, 2.0, BLUE);
+        glow(p, r, d / 2.0, 10.0, BLUE);
+        glow(p, r, d / 2.0, 4.0, BLUE);
         p.circle_filled(c, d / 2.0, BLUE_HI);
     } else {
         p.circle_filled(c + vec2(0.0, 1.0), d / 2.0, rgba(255, 255, 255, 0.08));
@@ -207,7 +229,7 @@ pub fn icon_color(hover: bool, on: bool) -> Color32 {
 }
 
 // ------------------------------- icone (dagli SVG originali) -------------------------------
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Folder,
     Play,
@@ -260,8 +282,7 @@ pub fn icon(p: &Painter, c: Pos2, size: f32, ic: Icon, col: Color32, glow_on: bo
     if glow_on {
         // drop-shadow(0 0 3px rgba(62,160,255,.9))
         for (pts, w) in &strokes {
-            polyline(p, pts.clone(), w * s + 4.0, rgba(62, 160, 255, 0.18));
-            polyline(p, pts.clone(), w * s + 2.0, rgba(62, 160, 255, 0.3));
+            line_glow(p, pts, w * s, 1.5, rgba(62, 160, 255, 0.9));
         }
         for f in &fills {
             let c0 = centroid(f);
@@ -319,8 +340,7 @@ pub fn band_icon(p: &Painter, c: Pos2, band: usize, col: Color32, glow_on: bool)
         }
     }
     if glow_on {
-        polyline(p, v.clone(), 3.0 * s + 6.0, rgba(62, 160, 255, 0.18));
-        polyline(p, v.clone(), 3.0 * s + 3.0, rgba(62, 160, 255, 0.35));
+        line_glow(p, &v, 3.0 * s, 2.0, rgba(62, 160, 255, 1.0));
     }
     round_polyline(p, &v, 3.0 * s, col);
 }
@@ -329,7 +349,7 @@ pub fn band_icon(p: &Painter, c: Pos2, band: usize, col: Color32, glow_on: bool)
 pub fn band_button(p: &Painter, r: Rect, band: usize, on: bool, pressed: bool) {
     let r = if pressed { r.translate(vec2(0.0, 1.0)) } else { r };
     if on {
-        glow(p, r.expand(2.0), 9.0, 10.0, rgba(62, 160, 255, 0.4));
+        glow(p, r, 7.0, 12.0, rgba(62, 160, 255, 0.55));
         fill_rr(p, r.translate(vec2(0.0, 2.0)), 7.0, Color32::BLACK);
         outline(p, r, 7.0, 1.0, rgb(0x08111c));
         fill_rr_vgrad(p, r, 7.0, &[(0.0, rgb(0x23344a)), (1.0, rgb(0x142030))]);
@@ -352,13 +372,17 @@ pub fn eq_top(p: &Painter, r: Rect) {
     px_rect(p, r.left(), r.bottom() - 1.0, r.width(), 1.0, rgba(0, 0, 0, 0.6));
 }
 
-/// pulsantini dello schermo (.mini)
-pub fn mini_button(p: &Painter, r: Rect, label: &str, hover: bool, pressed: bool) {
+/// pulsantini dello schermo (.mini): corpo
+pub fn mini_button_body(p: &Painter, r: Rect, pressed: bool) {
     let r = if pressed { r.translate(vec2(0.0, 1.0)) } else { r };
     fill_rr(p, r, 3.0, Color32::BLACK);
     let inner = r.shrink(1.0);
     fill_rr_vgrad(p, inner, 2.0, &[(0.0, rgb(0x2a2c32)), (1.0, rgb(0x18191d))]);
     inset_band(p, inner, 2.0, 0.0, 1.0, rgba(255, 255, 255, 0.12));
+}
+/// pulsantini dello schermo: scritta
+pub fn mini_button_label(p: &Painter, r: Rect, label: &str, hover: bool, pressed: bool) {
+    let r = if pressed { r.translate(vec2(0.0, 1.0)) } else { r };
     let col = if hover { Color32::WHITE } else { rgb(0xaeb3c4) };
     text(p, r.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, label, font(UI_BOLD, 9.0), col, 0.72);
 }
@@ -373,86 +397,109 @@ fn polar(c: Pos2, r: f32, deg: f32) -> Pos2 {
 }
 
 /// manopola: `t` = posizione 0..1, `ticks` = numero di tacche, `bipolar` = arco dal centro
-pub fn knob(p: &Painter, r: Rect, t: f32, ticks: usize, bipolar: bool, has_steps: bool) {
+/// strati di una manopola, dal basso verso l'alto. Quelli fissi (scala, ombra, faccia, riflesso)
+/// possono finire nelle texture statiche; quelli mobili (arco, zigrinatura, indicatore) dipendono dal valore.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KnobPart {
+    Scale,
+    Arc,
+    Shadow,
+    Knurl,
+    Face,
+    Pointer,
+    Gloss,
+}
+
+pub fn knob_part(p: &Painter, part: KnobPart, r: Rect, t: f32, ticks: usize, bipolar: bool, has_steps: bool) {
     let ks = r.width();
     let u = ks / 100.0;
     let c = r.center();
     let rk = rect_key(r);
     let ang = A0 + (A1 - A0) * t;
-    // tacche della scala e binario (fissi)
-    cached(p, ("knob-scala", rk, ticks, has_steps), |p| {
-        for i in 0..ticks {
-            let a = A0 + (A1 - A0) * (i as f32 / (ticks - 1) as f32);
-            let long = i == 0 || i == ticks - 1 || (!has_steps && i == 5);
-            let p0 = polar(c, 46.0 * u, a);
-            let p1 = polar(c, if long { 40.5 } else { 42.5 } * u, a);
-            round_polyline(p, &[p0, p1], 1.7 * u, rgba(32, 34, 46, 0.5));
-        }
-        let mut track = Vec::new();
-        arc_deg(&mut track, c, 37.0 * u, A0, A1);
-        capped_polyline(p, &track, 3.4 * u, rgba(22, 24, 32, 0.16));
-    });
-    // arco del valore
-    let from = if bipolar { 0.0 } else { A0 };
-    let (a0, a1) = if from <= ang { (from, ang) } else { (ang, from) };
-    if a1 - a0 > 0.01 {
-        let mut v = Vec::new();
-        arc_deg(&mut v, c, 37.0 * u, a0, a1);
-        polyline(p, v.clone(), 3.4 * u + 2.0, rgba(255, 255, 255, 0.35));
-        capped_polyline(p, &v, 3.4 * u, Color32::WHITE);
-    }
-    // cappuccio (inset 20%)
     let cap_r = ks * 0.3;
     let face_r = cap_r * 0.84;
-    cached(p, ("knob-ombra", rk), |p| {
-        let cap = Rect::from_center_size(c, vec2(cap_r * 2.0, cap_r * 2.0));
-        shadow(p, cap, cap_r, vec2(0.0, 5.0), 8.0, 0.0, rgba(0, 0, 0, 0.42));
-        shadow(p, cap, cap_r, vec2(0.0, 2.0), 2.0, 0.0, rgba(0, 0, 0, 0.5));
-        p.circle_filled(c, cap_r + 1.0, rgba(0, 0, 0, 0.75));
-    });
-    // zigrinatura che ruota
-    let rot = ang.to_radians();
-    conic_segments(p, c, cap_r, 72, rot, rgb(0x1b1c21), rgb(0x2b2d33));
-    cached(p, ("knob-faccia", rk), |p| {
-        // luce del bordo (fissa)
-        fill_disk_fn(p, c, cap_r, |v| {
-            let y = (v.y + 1.0) / 2.0;
-            grad_at(&[(0.0, rgba(255, 255, 255, 0.16)), (0.45, rgba(255, 255, 255, 0.0)), (1.0, rgba(0, 0, 0, 0.35))], y)
-        });
-        // faccia (inset 8% del cappuccio)
-        p.circle_filled(c, face_r + 1.0, rgba(0, 0, 0, 0.6));
-        let far = (0.5f32 * 0.5 + 0.7 * 0.7).sqrt() * 2.0; // farthest-corner da (50%, 30%)
-        fill_disk_fn(p, c, face_r, |v| {
-            let d = (v - vec2(0.0, -0.4)).length() / far;
-            grad_at(&[(0.0, rgb(0x4a4c55)), (0.42, rgb(0x2a2c32)), (1.0, rgb(0x131417))], d)
-        });
-        // inset 0 1px 1px rgba(255,255,255,.28), inset 0 -2px 3px rgba(0,0,0,.65)
-        let face = Rect::from_center_size(c, vec2(face_r * 2.0, face_r * 2.0));
-        inset_band(p, face, face_r, 0.0, 1.0, rgba(255, 255, 255, 0.2));
-        inset_band(p, face, face_r, 0.0, -2.0, rgba(0, 0, 0, 0.4));
-    });
-    // indicatore
-    let a = (ang - 90.0).to_radians();
-    let dir = vec2(a.cos(), a.sin());
-    let p_out = c + dir * (cap_r - cap_r * 2.0 * 0.10);
-    let p_in = c + dir * (cap_r - cap_r * 2.0 * 0.40);
-    polyline(p, vec![p_in, p_out], 3.0 + 3.0, rgba(255, 255, 255, 0.25));
-    round_polyline(p, &[p_in + dir * 1.2, p_out - dir * 1.2], 3.0, Color32::WHITE);
-    // riflesso (fisso)
-    cached(p, ("knob-riflesso", rk), |p| {
-        fill_disk_fn(p, c, face_r, |v| {
-            let e = vec2(v.x / 0.7, (v.y - (-0.76)) / 0.45);
-            let a1 = (1.0 - e.length()).clamp(0.0, 1.0) * 0.26;
-            // conic-gradient(from 200deg ...): leggero riflesso laterale
-            let ang = (v.x.atan2(-v.y).to_degrees() + 360.0) % 360.0;
-            let rel = (ang - 200.0 + 360.0) % 360.0;
-            let a2 = if rel < 80.0 { (1.0 - (rel - 40.0).abs() / 40.0) * 0.07 } else { 0.0 };
-            rgba(255, 255, 255, (a1 + a2).min(1.0))
-        });
-    });
+    match part {
+        // tacche della scala e binario
+        KnobPart::Scale => cached(p, ("knob-scala", rk, ticks, has_steps), |p| {
+            for i in 0..ticks {
+                let a = A0 + (A1 - A0) * (i as f32 / (ticks - 1) as f32);
+                let long = i == 0 || i == ticks - 1 || (!has_steps && i == 5);
+                let p0 = polar(c, 46.0 * u, a);
+                let p1 = polar(c, if long { 40.5 } else { 42.5 } * u, a);
+                round_polyline(p, &[p0, p1], 1.7 * u, rgba(32, 34, 46, 0.5));
+            }
+            let mut track = Vec::new();
+            arc_deg(&mut track, c, 37.0 * u, A0, A1);
+            capped_polyline(p, &track, 3.4 * u, rgba(22, 24, 32, 0.16));
+        }),
+        // arco del valore
+        KnobPart::Arc => {
+            let from = if bipolar { 0.0 } else { A0 };
+            let (a0, a1) = if from <= ang { (from, ang) } else { (ang, from) };
+            if a1 - a0 > 0.01 {
+                let mut v = Vec::new();
+                arc_deg(&mut v, c, 37.0 * u, a0, a1);
+                // drop-shadow(0 0 1.5px rgba(255,255,255,.9))
+                line_glow(p, &v, 3.4 * u, 0.75, rgba(255, 255, 255, 0.9));
+                capped_polyline(p, &v, 3.4 * u, Color32::WHITE);
+            }
+        }
+        // ombra del cappuccio (inset 20%)
+        KnobPart::Shadow => cached(p, ("knob-ombra", rk), |p| {
+            let cap = Rect::from_center_size(c, vec2(cap_r * 2.0, cap_r * 2.0));
+            shadow(p, cap, cap_r, vec2(0.0, 5.0), 8.0, 0.0, rgba(0, 0, 0, 0.42));
+            shadow(p, cap, cap_r, vec2(0.0, 2.0), 2.0, 0.0, rgba(0, 0, 0, 0.5));
+            p.circle_filled(c, cap_r + 1.0, rgba(0, 0, 0, 0.75));
+        }),
+        // zigrinatura che ruota
+        KnobPart::Knurl => conic_segments(p, c, cap_r, 72, ang.to_radians(), rgb(0x1b1c21), rgb(0x2b2d33)),
+        KnobPart::Face => cached(p, ("knob-faccia", rk), |p| {
+            // luce del bordo
+            fill_disk_fn(p, c, cap_r, |v| {
+                let y = (v.y + 1.0) / 2.0;
+                grad_at(&[(0.0, rgba(255, 255, 255, 0.16)), (0.45, rgba(255, 255, 255, 0.0)), (1.0, rgba(0, 0, 0, 0.35))], y)
+            });
+            // faccia (inset 8% del cappuccio)
+            p.circle_filled(c, face_r + 1.0, rgba(0, 0, 0, 0.6));
+            let far = (0.5f32 * 0.5 + 0.7 * 0.7).sqrt() * 2.0; // farthest-corner da (50%, 30%)
+            // inset 0 1px 1px rgba(255,255,255,.28), inset 0 -2px 3px rgba(0,0,0,.65): calcolate
+            // direttamente sui vertici del disco (ombra = 1 - copertura sfocata del "buco" spostato)
+            let face = Rect::from_center_size(c, vec2(face_r * 2.0, face_r * 2.0));
+            let (hole_hi, hole_lo) = (face.translate(vec2(0.0, 1.0)), face.translate(vec2(0.0, -2.0)));
+            fill_disk_fn(p, c, face_r, |v| {
+                let d = (v - vec2(0.0, -0.4)).length() / far;
+                let base = grad_at(&[(0.0, rgb(0x4a4c55)), (0.42, rgb(0x2a2c32)), (1.0, rgb(0x131417))], d);
+                let q = c + v * face_r;
+                let hi = 1.0 - blurred_rr(hole_hi, face_r, 0.5, q);
+                let lo = 1.0 - blurred_rr(hole_lo, face_r, 1.5, q);
+                over(rgba(255, 255, 255, 0.28 * hi), over(rgba(0, 0, 0, 0.65 * lo), base))
+            });
+        }),
+        // indicatore
+        KnobPart::Pointer => {
+            let a = (ang - 90.0).to_radians();
+            let dir = vec2(a.cos(), a.sin());
+            let p_out = c + dir * (cap_r - cap_r * 2.0 * 0.10);
+            let p_in = c + dir * (cap_r - cap_r * 2.0 * 0.40);
+            // box-shadow: 0 0 3px rgba(255,255,255,.8)
+            line_glow(p, &[p_in, p_out], 3.0, 1.5, rgba(255, 255, 255, 0.8));
+            round_polyline(p, &[p_in + dir * 1.2, p_out - dir * 1.2], 3.0, Color32::WHITE);
+        }
+        // riflesso
+        KnobPart::Gloss => cached(p, ("knob-riflesso", rk), |p| {
+            fill_disk_fn(p, c, face_r, |v| {
+                let e = vec2(v.x / 0.7, (v.y - (-0.76)) / 0.45);
+                let a1 = (1.0 - e.length()).clamp(0.0, 1.0) * 0.26;
+                // conic-gradient(from 200deg ...): leggero riflesso laterale
+                let ang = (v.x.atan2(-v.y).to_degrees() + 360.0) % 360.0;
+                let rel = (ang - 200.0 + 360.0) % 360.0;
+                let a2 = if rel < 80.0 { (1.0 - (rel - 40.0).abs() / 40.0) * 0.07 } else { 0.0 };
+                rgba(255, 255, 255, (a1 + a2).min(1.0))
+            });
+        }),
+    }
 }
 
-/// spezzata con estremi arrotondati (per archi fitti: le giunzioni sono quasi diritte)
 fn capped_polyline(p: &Painter, pts: &[Pos2], w: f32, col: Color32) {
     polyline(p, pts.to_vec(), w, col);
     if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
@@ -481,7 +528,7 @@ pub fn knob_label(p: &Painter, r: Rect, label: &str, value: Option<&str>) {
             let w = tw.max(r.width());
             let bg = Rect::from_center_size(r.center(), vec2(w, r.height()));
             fill_rr(p, bg, 3.0, rgb(0x121317));
-            inset_band(p, bg, 3.0, 0.0, 1.0, Color32::BLACK);
+            inset_shadow(p, bg, 3.0, 1.0, 2.0, Color32::BLACK);
             text(p, bg.center(), Align2::CENTER_CENTER, v, f, BLUE_HI, 0.2);
         }
     }
@@ -496,21 +543,28 @@ pub fn meter_strip(p: &Painter, r: Rect) {
 
 pub fn clip_led(p: &Painter, r: Rect, on: bool) {
     if on {
-        glow(p, r.expand(2.0), 4.0, 8.0, rgba(255, 77, 77, 0.6));
+        glow(p, r, 2.0, 12.0, rgba(255, 77, 77, 0.7));
+        glow(p, r, 2.0, 6.0, RED);
         fill_rr(p, r, 2.0, rgb(0xff5a5a));
     } else {
         fill_rr(p, r, 2.0, rgb(0x3a1c1f));
-        inset_band(p, r, 2.0, 0.0, 1.0, Color32::BLACK);
+        inset_shadow(p, r, 2.0, 1.0, 1.0, Color32::BLACK);
     }
 }
 
 // ------------------------------- campi di testo -------------------------------
-pub fn lcd_input(p: &Painter, r: Rect, focus: bool) {
+/// campo di testo LCD senza fuoco (parte fissa)
+pub fn lcd_input(p: &Painter, r: Rect) {
     fill_rr(p, r.translate(vec2(0.0, 1.0)), 6.0, rgba(255, 255, 255, 0.6));
-    if focus {
-        glow(p, r, 6.0, 8.0, rgba(62, 160, 255, 0.35));
-    }
     fill_rr(p, r, 6.0, rgb(0x060708));
     inset_shadow(p, r, 6.0, 2.0, 4.0, rgba(0, 0, 0, 0.95));
-    outline_inside(p, r, 6.0, 1.0, if focus { rgba(62, 160, 255, 0.8) } else { Color32::BLACK });
+    outline_inside(p, r, 6.0, 1.0, Color32::BLACK);
+}
+
+/// campo con il fuoco: si disegna sopra `lcd_input` e lo copre del tutto (bagliore, poi di nuovo il campo)
+pub fn lcd_input_focus(p: &Painter, r: Rect) {
+    glow(p, r, 6.0, 8.0, rgba(62, 160, 255, 0.35));
+    fill_rr(p, r, 6.0, rgb(0x060708));
+    inset_shadow(p, r, 6.0, 2.0, 4.0, rgba(0, 0, 0, 0.95));
+    outline_inside(p, r, 6.0, 1.0, rgba(62, 160, 255, 0.8));
 }

@@ -63,12 +63,16 @@ Il programma è scritto interamente in **Rust**; l'interfaccia è disegnata con 
 - `src/main.rs` — avvio: finestra, icona, font
 - `src/app.rs` — logica dell'interfaccia: stato, mouse, tastiera, file, export
 - `src/ui/` — disegno: `layout.rs` (posizioni e ridimensionamento), `widgets.rs` (manopole, pulsanti, LED, moduli),
-  `screens.rs` (overview, waveform, spettro/EQ, meter), `paint.rs` (gradienti, ombre, testo)
+  `screens.rs` (overview, waveform, spettro/EQ, meter), `paint.rs` (gradienti, ombre, testo),
+  `sprites.rs` (pulsanti, LED, manopole e riquadri disegnati una volta in piccole texture e riusati a ogni frame;
+  `DC_NOSPRITES=1` disegna tutto a ogni frame, per confronto)
 - `src/audio.rs` — motore audio in tempo reale (riproduzione, EQ, volume, fade) ed export
 - `src/dsp.rs` — transienti, filtri, spettro, WAV · `src/decode.rs` — lettura wav/mp3/flac/aiff/ogg/m4a
 - `src/files.rs`, `src/settings.rs` — cartelle, salvataggio, impostazioni
 - `fonts/` — font liberi (licenza SIL OFL 1.1): **D-DIN** al posto di Bahnschrift, **Inconsolata** al posto di Consolas
 - `assets/` — icone del programma
+- `vendor/egui-wgpu/` — copia della libreria egui-wgpu 0.38.1 con una correzione di prestazioni per il driver
+  Vulkan Intel su Linux (funzione `upload_size`); se si aggiorna egui va riallineata o tolta da `Cargo.toml`
 - `esempi/test_drums.wav` — un loop di prova
 
 Le impostazioni sono salvate in `%APPDATA%\drum-chopper\settings.json` (Windows),

@@ -49,3 +49,8 @@ depends = ["libasound2"]
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
+
+# copia di egui-wgpu con una correzione di prestazioni per il driver Vulkan Intel su Linux
+# (vedi vendor/egui-wgpu/src/renderer.rs, `upload_size`)
+[patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }
